@@ -156,6 +156,13 @@ The takeoff toolbar sits at the top-left of the drawing.
    * **Area** (`A`): click the corners, then finish. Shows the area in SF and its perimeter.
    * **Volume** (`U`): draw an area, then type a depth or thickness (`6"`, `4 1/2"`, `150mm`). Shows cubic yards (m³ in metric). Any area can get a depth from its right-click menu.
    * **Count** (`C`): click each item, then finish.
+   * **More ▾** (next to Auto count):
+     * **Rectangle area** (`R`): two opposite corners.
+     * **Perimeter:** a closed outline measured as a length, e.g. a footing edge or a slab edge.
+     * **Circle:** the centre, then a point on the edge. Shows the diameter, area and circumference, and takes a depth for volume like any area.
+     * **Angle:** a point, the corner, then a point on the other arm. Shows the angle in degrees; angles aren't added to totals.
+   * **Arcs:** while drawing a polyline, area, perimeter, volume or cut-out, press `R`, click a point on the curve, then click where it ends. The side is drawn as a true circular arc through those points. `R` again cancels.
+   * **Snapping to crossings:** besides line ends (green square) and lines (green ×), clicks lock onto the point where two lines cross (green diamond), such as grid intersections.
    * **Auto area** (`D`): click inside a room. The area fills out to the walls from the sheet's own line work:
      * door openings are bridged (up to 4'-0" by default; change it in **Scale ▾**)
      * columns, shafts and other islands become cut-outs

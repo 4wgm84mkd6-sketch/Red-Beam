@@ -74,6 +74,8 @@ pub enum Tool {
     AutoArea,
     /// Drag a box around a symbol: count every copy.
     AutoCount,
+    /// Two opposite corners: a rectangular area.
+    RectArea,
 }
 
 impl Tool {
@@ -81,7 +83,7 @@ impl Tool {
     fn kind(self) -> Option<Kind> {
         match self {
             Tool::Measure(k) => Some(k),
-            Tool::Volume | Tool::Cutout(_) => Some(Kind::Area),
+            Tool::Volume | Tool::Cutout(_) | Tool::RectArea => Some(Kind::Area),
             Tool::Calibrate => Some(Kind::Length),
             Tool::Select | Tool::Markup(_) | Tool::Viewport | Tool::AutoArea | Tool::AutoCount => None,
         }
@@ -111,6 +113,7 @@ pub enum TBtn {
     Export,
     AutoArea,
     AutoCount,
+    MoreTools,
     // Format bar (selected markups).
     FmtInfo,
     FontDown,
@@ -150,6 +153,7 @@ pub enum MenuKind {
     FmtWidth,
     FmtStatus,
     PdfLayers,
+    MoreTools,
     /// Right-click on a measurement: maybe on one of its points
     /// (ring 0 = outline, ring k = cut-out k-1) or inside a cut-out.
     Context { id: u64, vertex: Option<(usize, usize)>, hole: Option<usize> },
@@ -234,6 +238,7 @@ const CMD_RESET_LABEL: usize = 906;
 const CMD_DELETE_POINT: usize = 907;
 const CMD_DUPLICATE: usize = 908;
 const CMD_FILL_GAP: usize = 909;
+const CMD_MORE: usize = 940;
 const CMD_DELETE: usize = 909;
 const CMD_ADD_CUTOUT: usize = 910;
 const CMD_REMOVE_CUTOUT: usize = 911;
@@ -282,6 +287,17 @@ pub(super) fn submenu(label: impl Into<String>, children: Vec<MenuItem>) -> Menu
     MenuItem { id: 0, label: label.into(), checked: false, separator: false, children }
 }
 
+/// The More tools button shows the tool in use from its menu.
+fn more_label(tool: Tool) -> String {
+    match tool {
+        Tool::RectArea => "Rectangle \u{25BE}".into(),
+        Tool::Measure(Kind::Perimeter) => "Perimeter \u{25BE}".into(),
+        Tool::Measure(Kind::Circle) => "Circle \u{25BE}".into(),
+        Tool::Measure(Kind::Angle) => "Angle \u{25BE}".into(),
+        _ => "More \u{25BE}".into(),
+    }
+}
+
 pub(super) fn v2(p: [f32; 2]) -> Vector2 {
     Vector2 { X: p[0], Y: p[1] }
 }
@@ -292,7 +308,9 @@ fn hits(m: &Measure, p: [f32; 2], tol: f32) -> bool {
     let tol2 = tol * tol;
     match m.kind {
         Kind::Count => m.points.iter().any(|q| takeoff::dist(*q, p) as f32 <= tol * 1.6),
-        Kind::Length | Kind::Polyline => m.points.windows(2).any(|w| takeoff::seg_dist2(p, w[0], w[1]) <= tol2),
+        Kind::Length | Kind::Polyline | Kind::Angle => m.points.windows(2).any(|w| takeoff::seg_dist2(p, w[0], w[1]) <= tol2),
+        Kind::Perimeter => (0..m.points.len()).any(|i| takeoff::seg_dist2(p, m.points[i], m.points[(i + 1) % m.points.len()]) <= tol2),
+        Kind::Circle => m.points.first().is_some_and(|c| takeoff::dist(*c, p) as f32 <= m.radius() + tol),
         Kind::Area => {
             let on_edge = |ring: &[[f32; 2]]| {
                 (0..ring.len()).any(|i| takeoff::seg_dist2(p, ring[i], ring[(i + 1) % ring.len()]) <= tol2)
@@ -381,6 +399,8 @@ impl App {
     pub(super) fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.pending_pts.clear();
+        self.arc_next = false;
+        self.arc_mid = None;
         if !matches!(tool, Tool::Select | Tool::Cutout(_)) {
             self.selected = None;
             self.set_sel_markup(None);
@@ -497,7 +517,8 @@ impl App {
             (TBtn::Volume, "Volume".into(), 64.0, 4.0),
             (TBtn::Tool(Kind::Count), "Count".into(), 58.0, 4.0),
             (TBtn::AutoArea, "Auto area".into(), 84.0, 4.0),
-            (TBtn::AutoCount, "Auto count".into(), 90.0, 8.0),
+            (TBtn::AutoCount, "Auto count".into(), 90.0, 4.0),
+            (TBtn::MoreTools, more_label(self.tool), 104.0, 8.0),
             (TBtn::Snap, if self.snap_on { "Snap \u{2713}".into() } else { "Snap".into() }, 64.0, 8.0),
             (TBtn::Group, format!("Group: {} \u{25BE}", self.group), 150.0, 4.0),
             (TBtn::Layer, format!("Layer: {} \u{25BE}", self.layer), 140.0, 4.0),
@@ -609,6 +630,7 @@ impl App {
             TBtn::Volume => "Volume: draw an area, then type the depth  (U)",
             TBtn::AutoArea => "Auto area: click inside a room; it fills to the walls, bridging doors, cutting out columns  (D)",
             TBtn::AutoCount => "Auto count: drag a box around one symbol to count every copy on the sheet  (O)",
+            TBtn::MoreTools => "Rectangle area (R), perimeter, circle / diameter, angle",
             TBtn::Snap => "Snap to the drawing's line work  (S; hold Alt to place freely)",
             TBtn::Group => "Group (trade) for new measurements, and its prices",
             TBtn::Layer => "Layer for new measurements; show, hide or lock layers",
@@ -651,6 +673,7 @@ impl App {
                 self.set_tool(Tool::AutoArea);
                 self.status = Some("Auto area: click inside a room (door openings are bridged)".into());
             }
+            TBtn::MoreTools => self.pending_menu = Some(MenuKind::MoreTools),
             TBtn::AutoCount => {
                 self.set_tool(Tool::AutoCount);
                 self.status = Some("Auto count: drag a box around one symbol".into());
@@ -690,6 +713,14 @@ impl App {
         }
         if kind == MenuKind::PdfLayers {
             return self.layer_menu_items();
+        }
+        if kind == MenuKind::MoreTools {
+            return vec![
+                item(CMD_MORE, "Rectangle area: two corners\tR", self.tool == Tool::RectArea),
+                item(CMD_MORE + 1, "Perimeter: a closed outline measured as a length", self.tool == Tool::Measure(Kind::Perimeter)),
+                item(CMD_MORE + 2, "Circle: centre, then a point on the edge (diameter, area)", self.tool == Tool::Measure(Kind::Circle)),
+                item(CMD_MORE + 3, "Angle: a point, the corner, then another point", self.tool == Tool::Measure(Kind::Angle)),
+            ];
         }
         match kind {
             MenuKind::Scale => {
@@ -804,7 +835,8 @@ impl App {
             | MenuKind::FmtFill
             | MenuKind::FmtWidth
             | MenuKind::FmtStatus
-            | MenuKind::PdfLayers => {
+            | MenuKind::PdfLayers
+            | MenuKind::MoreTools => {
                 Vec::new()
             }
             MenuKind::Context { id, vertex, hole } => {
@@ -899,6 +931,18 @@ impl App {
             self.layer_menu_result(cmd);
             return;
         }
+        if kind == MenuKind::MoreTools {
+            let (tool, hint) = match cmd {
+                CMD_MORE => (Tool::RectArea, "Rectangle area: click two opposite corners"),
+                c if c == CMD_MORE + 1 => (Tool::Measure(Kind::Perimeter), "Perimeter: click the corners, then Enter (R draws the next side as an arc)"),
+                c if c == CMD_MORE + 2 => (Tool::Measure(Kind::Circle), "Circle: click the centre, then a point on the edge"),
+                c if c == CMD_MORE + 3 => (Tool::Measure(Kind::Angle), "Angle: click a point, the corner, then a point on the other arm"),
+                _ => return,
+            };
+            self.set_tool(tool);
+            self.status = Some(hint.into());
+            return;
+        }
         if self.markup_menu_result(kind, cmd) {
             self.invalidate();
             return;
@@ -975,7 +1019,8 @@ impl App {
             | MenuKind::FmtFill
             | MenuKind::FmtWidth
             | MenuKind::FmtStatus
-            | MenuKind::PdfLayers => {}
+            | MenuKind::PdfLayers
+            | MenuKind::MoreTools => {}
         }
         self.invalidate();
     }
@@ -1299,11 +1344,41 @@ impl App {
                 self.auto_fill_at(p);
                 true
             }
-            Tool::Measure(_) | Tool::Volume | Tool::Cutout(_) => {
+            Tool::RectArea => {
                 let p = self.place_pt(x, y);
                 self.pending_pts.push(p);
-                if self.tool == Tool::Measure(Kind::Length) && self.pending_pts.len() == 2 {
+                if self.pending_pts.len() == 2 {
+                    let (a, b) = (self.pending_pts[0], self.pending_pts[1]);
+                    self.pending_pts = vec![a, [b[0], a[1]], b, [a[0], b[1]]];
                     self.finish_measure();
+                }
+                self.invalidate();
+                true
+            }
+            Tool::Measure(_) | Tool::Volume | Tool::Cutout(_) => {
+                let p = self.place_pt(x, y);
+                // Arc: R, then a point on the arc, then its end.
+                if self.arc_next && !self.pending_pts.is_empty() {
+                    match self.arc_mid.take() {
+                        None => {
+                            self.arc_mid = Some(p);
+                            self.status = Some("Arc: now click where it ends".into());
+                        }
+                        Some(m) => {
+                            let a = *self.pending_pts.last().unwrap();
+                            self.pending_pts.extend(takeoff::arc_points(a, m, p, 6.0));
+                            self.arc_next = false;
+                            self.status = None;
+                        }
+                    }
+                    self.invalidate();
+                    return true;
+                }
+                self.pending_pts.push(p);
+                if let Some(n) = self.tool.kind().and_then(|k| k.fixed_points()) {
+                    if matches!(self.tool, Tool::Measure(_)) && self.pending_pts.len() >= n {
+                        self.finish_measure();
+                    }
                 }
                 self.invalidate();
                 true
@@ -1423,6 +1498,14 @@ impl App {
         let scale = self.takeoff.scale_of(m);
         let mut t = match m.kind {
             Kind::Count => format!("{} \u{00D7}{}", m.group, m.points.len()),
+            Kind::Circle => match scale {
+                Some(sc) => format!(
+                    "\u{2300} {} \u{00B7} {}",
+                    takeoff::fmt_len(m.radius() as f64 * 2.0 * sc.real_in_per_dip, self.takeoff.units),
+                    takeoff::fmt_qty(m.qty(scale), self.takeoff.units)
+                ),
+                None => "no scale".into(),
+            },
             _ => takeoff::fmt_qty(m.qty(scale), self.takeoff.units),
         };
         if let Some(w) = m.wall_area(scale) {
@@ -1862,6 +1945,16 @@ impl App {
             _ if letter(b'V') => self.set_tool(Tool::Select),
             _ if letter(b'U') => self.set_tool(Tool::Volume),
             _ if letter(b'D') => self.press_tool(TBtn::AutoArea),
+            _ if letter(b'R') && !self.pending_pts.is_empty() && matches!(self.tool, Tool::Measure(Kind::Polyline | Kind::Area | Kind::Perimeter) | Tool::Volume | Tool::Cutout(_)) => {
+                self.arc_next = !self.arc_next;
+                self.arc_mid = None;
+                self.status = Some(if self.arc_next { "Arc: click a point on the arc, then where it ends".into() } else { "Arc cancelled".into() });
+                self.invalidate();
+            }
+            _ if letter(b'R') => {
+                self.set_tool(Tool::RectArea);
+                self.status = Some("Rectangle area: click two opposite corners".into());
+            }
             _ if letter(b'O') => self.press_tool(TBtn::AutoCount),
             _ if letter(b'X') => self.start_cutout(),
             _ if letter(b'S') => self.toggle_snap(),
@@ -2113,6 +2206,26 @@ impl App {
     }
 
     /// An area with its cut-outs.
+    /// Small arc at an angle's vertex (screen coordinates).
+    fn angle_arc(&self, a: [f32; 2], v: [f32; 2], b: [f32; 2], color: u32, s: f32) {
+        let r = 22.0 * s;
+        let (t0, t1) = ((a[1] - v[1]).atan2(a[0] - v[0]), (b[1] - v[1]).atan2(b[0] - v[0]));
+        let mut d = t1 - t0;
+        while d > std::f32::consts::PI {
+            d -= std::f32::consts::TAU;
+        }
+        while d < -std::f32::consts::PI {
+            d += std::f32::consts::TAU;
+        }
+        let pts: Vec<[f32; 2]> = (0..=16).map(|i| {
+            let t = t0 + d * i as f32 / 16.0;
+            [v[0] + r * t.cos(), v[1] + r * t.sin()]
+        }).collect();
+        for w in pts.windows(2) {
+            self.line(w[0], w[1], color, 1.5 * s);
+        }
+    }
+
     fn area_shape(&self, m: &Measure, color: u32, fill_alpha: f32, width: f32) {
         let rings: Vec<Vec<[f32; 2]>> = (0..ring_count(m)).map(|r| ring(m, r).iter().map(|p| self.to_screen(*p)).collect()).collect();
         let Some(geom) = self.geometry_rings(&rings, true) else { return };
@@ -2296,6 +2409,20 @@ impl App {
                     }
                 }
                 Kind::Area => self.area_shape(m, color, if sel { 0.30 } else { 0.18 }, w),
+                Kind::Circle => {
+                    self.polygon(&m.outline(), true, color, if sel { 0.30 } else { 0.18 }, w);
+                    if let [c, r, ..] = screen.as_slice() {
+                        self.line(*c, *r, color, 1.0 * s);
+                        self.dot(*c, 3.0 * s, color, true);
+                    }
+                }
+                Kind::Perimeter => self.polygon(&m.points, true, color, 0.0, w),
+                Kind::Angle => {
+                    self.polygon(&m.points, false, color, 0.0, w);
+                    if let [a, v, b] = screen.as_slice() {
+                        self.angle_arc(*a, *v, *b, color, s);
+                    }
+                }
                 Kind::Length | Kind::Polyline => {
                     self.polygon(&m.points, false, color, 0.0, w);
                     let n = screen.len();
@@ -2354,8 +2481,31 @@ impl App {
                 self.readout(&format!("{} ea \u{2014} Enter to finish", self.pending_pts.len()), at, color);
                 return;
             }
+            Kind::Area if self.tool == Tool::RectArea && pts.len() == 2 => {
+                let (a, b) = (pts[0], pts[1]);
+                pts = vec![a, [b[0], a[1]], b, [a[0], b[1]]];
+                self.polygon(&pts, true, color, 0.15, 2.0 * s);
+            }
             Kind::Area => self.polygon(&pts, pts.len() >= 3, color, 0.15, 2.0 * s),
+            Kind::Perimeter => self.polygon(&pts, pts.len() >= 3, color, 0.0, 2.0 * s),
+            Kind::Circle if pts.len() >= 2 => {
+                let r = (pts[1][0] - pts[0][0]).hypot(pts[1][1] - pts[0][1]);
+                let ring: Vec<[f32; 2]> = (0..72).map(|i| {
+                    let a = i as f32 / 72.0 * std::f32::consts::TAU;
+                    [pts[0][0] + r * a.cos(), pts[0][1] + r * a.sin()]
+                }).collect();
+                self.polygon(&ring, true, color, 0.15, 2.0 * s);
+                self.polygon(&pts, false, color, 0.0, 1.0 * s);
+            }
             _ => self.polygon(&pts, false, color, 0.0, 2.0 * s),
+        }
+        // Arc being placed: from the last point through the clicked one to the cursor.
+        if let (true, Some(m)) = (self.arc_next, self.arc_mid) {
+            if let Some(a) = self.pending_pts.last().copied() {
+                let mut arc = vec![a];
+                arc.extend(takeoff::arc_points(a, m, self.place_pt(mx, my), 6.0));
+                self.polygon(&arc, false, color, 0.0, 2.0 * s);
+            }
         }
         for p in &pts[..pts.len() - 1] {
             self.dot(self.to_screen(*p), 3.5 * s, color, true);
@@ -2392,8 +2542,14 @@ impl App {
         if let Tool::Cutout(_) = self.tool {
             readout = format!("cut-out \u{2212}{readout}");
         }
-        if kind != Kind::Length {
-            readout.push_str("  \u{2014} Enter / double-click to finish");
+        if kind == Kind::Circle {
+            if let (Some(sc), [c, r, ..]) = (scale, pts.as_slice()) {
+                let d = 2.0 * ((r[0] - c[0]).hypot(r[1] - c[1])) as f64 * sc.real_in_per_dip;
+                readout = format!("\u{2300} {}  \u{00B7}  {readout}", takeoff::fmt_len(d, units));
+            }
+        }
+        if kind.fixed_points().is_none() && self.tool != Tool::RectArea {
+            readout.push_str(if self.arc_next { "  \u{2014} arc: click a point on it, then its end" } else { "  \u{2014} Enter to finish \u{00B7} R: next side as an arc" });
         }
         self.readout(&readout, at, color);
     }
@@ -2424,6 +2580,13 @@ impl App {
                     self.line([c[0] - h, c[1] - h], [c[0] + h, c[1] + h], color, 2.0 * s);
                     self.line([c[0] - h, c[1] + h], [c[0] + h, c[1] - h], color, 2.0 * s);
                 }
+                SnapKind::Intersection => {
+                    // A diamond: where two lines cross.
+                    let pts = [[c[0], c[1] - h * 1.2], [c[0] + h * 1.2, c[1]], [c[0], c[1] + h * 1.2], [c[0] - h * 1.2, c[1]]];
+                    for i in 0..4 {
+                        self.line(pts[i], pts[(i + 1) % 4], color, 2.0 * s);
+                    }
+                }
             }
         }
     }
@@ -2450,6 +2613,7 @@ impl App {
                     TBtn::Volume => self.tool == Tool::Volume,
                     TBtn::AutoArea => self.tool == Tool::AutoArea,
                     TBtn::AutoCount => self.tool == Tool::AutoCount,
+                    TBtn::MoreTools => matches!(self.tool, Tool::RectArea | Tool::Measure(Kind::Perimeter | Kind::Circle | Kind::Angle)),
                     TBtn::Snap => self.snap_on,
                     TBtn::Scale => self.tool == Tool::Calibrate,
                     TBtn::Quantities => self.show_qty,

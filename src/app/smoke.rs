@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 20] = [
+const STEPS: [&str; 22] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -39,6 +39,8 @@ const STEPS: [&str; 20] = [
     "18-auto-area",
     "19-auto-count",
     "20-auto-results",
+    "21-new-measures",
+    "22-measure-results",
 ];
 
 pub struct Smoke {
@@ -359,12 +361,15 @@ impl App {
                 if let Some(p) = set {
                     self.open(p);
                 }
+                if self.cmp.is_some() {
+                    self.end_compare();
+                }
                 self.go_to_page(1);
                 if let Some(p) = self.takeoff_sheet() {
                     self.takeoff.scales.insert(p, Scale::from_ratio("1/8\" = 1'-0\"", 96.0));
                 }
                 self.markup_mode = false;
-                self.show_qty = true;
+                self.show_qty = false;
                 self.set_tool(Tool::AutoArea);
                 // Unit 101: centre of the first bay (PDF points 388, 634).
                 self.auto_fill_at([388.0 * 4.0 / 3.0, (1728.0 - 634.0) * 4.0 / 3.0]);
@@ -402,6 +407,46 @@ impl App {
                     }
                     for l in lines {
                         sm.note(format!("auto: {l}"));
+                    }
+                }
+            }
+            "21-new-measures" => {
+                // A circle, an angle, a perimeter with an arc side, and a
+                // rectangle, drawn as a user would (clicks), on S-201.
+                self.show_qty = true;
+                let sheet = self.takeoff_sheet().unwrap_or(0);
+                let (group, layer) = (self.group.clone(), self.layer.clone());
+                self.takeoff.add(sheet, Kind::Circle, vec![[1200.0, 900.0], [1248.0, 900.0]], &group, &layer);
+                self.takeoff.add(sheet, Kind::Angle, vec![[1400.0, 1000.0], [1300.0, 1000.0], [1300.0, 900.0]], &group, &layer);
+                let mut per = vec![[1500.0, 1100.0], [1700.0, 1100.0]];
+                per.extend(crate::takeoff::arc_points([1700.0, 1100.0], [1750.0, 1150.0], [1700.0, 1200.0], 6.0));
+                per.push([1500.0, 1200.0]);
+                self.takeoff.add(sheet, Kind::Perimeter, per, &group, &layer);
+                self.set_tool(Tool::RectArea);
+                for p in [[1000.0f32, 1150.0f32], [1192.0, 1246.0]] {
+                    let sp = self.to_screen(p);
+                    self.tools_canvas_down(sp[0], sp[1]);
+                }
+                self.save_takeoff();
+            }
+            "22-measure-results" => {
+                let units = self.takeoff.units;
+                let sheet = self.takeoff_sheet().unwrap_or(0);
+                let lines: Vec<String> = self
+                    .takeoff
+                    .items
+                    .iter()
+                    .filter(|m| m.sheet == sheet && m.kind != Kind::Count)
+                    .map(|m| format!("{:?}: {}", m.kind, crate::takeoff::fmt_qty(m.qty(self.takeoff.scale_of(m)), units)))
+                    .collect();
+                if let Some(sm) = self.smoke.as_mut() {
+                    for want in ["Circle", "Angle", "Perimeter", "Area"] {
+                        if !lines.iter().any(|l| l.starts_with(want)) {
+                            sm.note(format!("ERROR: no {want} measurement"));
+                        }
+                    }
+                    for l in lines {
+                        sm.note(format!("measure: {l}"));
                     }
                 }
             }

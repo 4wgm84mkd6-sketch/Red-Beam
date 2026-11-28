@@ -782,7 +782,9 @@ impl App {
     fn measure_prims(&self, m: &takeoff::Measure) -> Vec<Prim> {
         let color = self.takeoff.group_color(&m.group);
         let mut v = match m.kind {
-            Kind::Length | Kind::Polyline => vec![Prim::Path { rings: vec![m.points.clone()], closed: false, stroke: Some((color, 1.5)), fill: None }],
+            Kind::Length | Kind::Polyline | Kind::Angle => vec![Prim::Path { rings: vec![m.points.clone()], closed: false, stroke: Some((color, 1.5)), fill: None }],
+            Kind::Perimeter => vec![Prim::Path { rings: vec![m.points.clone()], closed: true, stroke: Some((color, 1.5)), fill: None }],
+            Kind::Circle => vec![Prim::Path { rings: vec![m.outline()], closed: true, stroke: Some((color, 1.5)), fill: Some((color, 0.18)) }],
             Kind::Area => {
                 let mut rings = vec![m.points.clone()];
                 rings.extend(m.holes.iter().cloned());

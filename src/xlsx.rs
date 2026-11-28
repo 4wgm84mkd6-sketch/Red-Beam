@@ -235,6 +235,10 @@ pub fn write(t: &Takeoff, path: &Path, title: &str, sheet_name: &dyn Fn(u32) -> 
                 ws.write_number_with_format(r, 4, n as f64, &f.int)?;
                 ws.write_string(r, 5, "EA")?;
             }
+            Qty::Angle(d) => {
+                ws.write_number_with_format(r, 4, d, &f.num)?;
+                ws.write_string(r, 5, "deg")?;
+            }
             Qty::Unscaled => {
                 ws.write_string(r, 5, "no scale")?;
             }

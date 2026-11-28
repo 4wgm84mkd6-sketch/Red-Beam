@@ -370,9 +370,10 @@ pub fn convert(raws: &[RawAnnot], next_id: &mut u64, known: &[String], now: u64)
         if let Some(kind) = measure_kind(r) {
             let group = if generic_subject(&r.subject) {
                 match kind {
-                    Kind::Length | Kind::Polyline => "Imported lengths",
-                    Kind::Area => "Imported areas",
+                    Kind::Length | Kind::Polyline | Kind::Perimeter => "Imported lengths",
+                    Kind::Area | Kind::Circle => "Imported areas",
                     Kind::Count => "Imported counts",
+                    Kind::Angle => "Imported angles",
                 }
                 .to_string()
             } else {

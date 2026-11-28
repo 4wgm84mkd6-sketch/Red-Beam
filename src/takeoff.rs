@@ -31,6 +31,12 @@ pub enum Kind {
     Polyline,
     Area,
     Count,
+    /// Closed outline measured as a length (e.g. a footing's edge).
+    Perimeter,
+    /// Centre and a point on the rim: diameter, circumference and area.
+    Circle,
+    /// Three points (arm, vertex, arm): the angle at the vertex.
+    Angle,
 }
 
 impl Kind {
@@ -40,13 +46,25 @@ impl Kind {
             Kind::Polyline => "Polyline",
             Kind::Area => "Area",
             Kind::Count => "Count",
+            Kind::Perimeter => "Perimeter",
+            Kind::Circle => "Circle",
+            Kind::Angle => "Angle",
+        }
+    }
+
+    /// Finishes by itself after this many points (no Enter needed).
+    pub fn fixed_points(self) -> Option<usize> {
+        match self {
+            Kind::Length | Kind::Circle => Some(2),
+            Kind::Angle => Some(3),
+            _ => None,
         }
     }
     /// Points needed before the measurement can be finished.
     pub fn min_points(self) -> usize {
         match self {
-            Kind::Length | Kind::Polyline => 2,
-            Kind::Area => 3,
+            Kind::Length | Kind::Polyline | Kind::Circle => 2,
+            Kind::Area | Kind::Perimeter | Kind::Angle => 3,
             Kind::Count => 1,
         }
     }
@@ -387,6 +405,8 @@ pub enum Qty {
     /// a depth is set.
     Area { area: f64, perimeter: f64, volume: Option<f64> },
     Count(usize),
+    /// Degrees (angles aren't totalled).
+    Angle(f64),
     /// Sheet has no scale yet.
     Unscaled,
 }
@@ -395,6 +415,9 @@ impl Measure {
     pub fn qty(&self, scale: Option<&Scale>) -> Qty {
         if self.kind == Kind::Count {
             return Qty::Count(self.points.len());
+        }
+        if self.kind == Kind::Angle {
+            return Qty::Angle(angle_deg(&self.points));
         }
         let Some(s) = scale else { return Qty::Unscaled };
         let k = s.real_in_per_dip;
@@ -408,7 +431,38 @@ impl Measure {
                 let per = (perimeter(&self.points) + self.holes.iter().map(|h| perimeter(h)).sum::<f64>()) * k;
                 Qty::Area { area: net, perimeter: per, volume: self.depth_in.map(|d| net * d) }
             }
-            Kind::Count => unreachable!(),
+            Kind::Perimeter => Qty::Length(perimeter(&self.points) * k * self.slope_factor()),
+            Kind::Circle => {
+                let r = self.radius() as f64 * k;
+                let a = std::f64::consts::PI * r * r * self.slope_factor();
+                Qty::Area { area: a, perimeter: 2.0 * std::f64::consts::PI * r, volume: self.depth_in.map(|d| a * d) }
+            }
+            Kind::Count | Kind::Angle => unreachable!(),
+        }
+    }
+
+    /// Radius of a circle measurement (page DIPs).
+    pub fn radius(&self) -> f32 {
+        match self.points.as_slice() {
+            [c, r, ..] => (r[0] - c[0]).hypot(r[1] - c[1]),
+            _ => 0.0,
+        }
+    }
+
+    /// The outline to draw and hit-test (page DIPs): the points, or the
+    /// circle traced around its centre.
+    pub fn outline(&self) -> Vec<[f32; 2]> {
+        match self.kind {
+            Kind::Circle if self.points.len() >= 2 => {
+                let (c, r) = (self.points[0], self.radius());
+                (0..96)
+                    .map(|i| {
+                        let a = i as f32 / 96.0 * std::f32::consts::TAU;
+                        [c[0] + r * a.cos(), c[1] + r * a.sin()]
+                    })
+                    .collect()
+            }
+            _ => self.points.clone(),
         }
     }
 
@@ -437,8 +491,9 @@ impl Measure {
     /// Default label spot, and where a leader points to (page DIPs).
     pub fn anchor(&self) -> [f32; 2] {
         match self.kind {
-            Kind::Area => centroid(&self.points),
-            Kind::Count => self.points.first().copied().unwrap_or([0.0, 0.0]),
+            Kind::Area | Kind::Perimeter => centroid(&self.points),
+            Kind::Count | Kind::Circle => self.points.first().copied().unwrap_or([0.0, 0.0]),
+            Kind::Angle => self.points.get(1).copied().unwrap_or([0.0, 0.0]),
             Kind::Length | Kind::Polyline => {
                 // Midpoint along the path.
                 let half = path_len(&self.points) / 2.0;
@@ -455,6 +510,50 @@ impl Measure {
             }
         }
     }
+}
+
+/// Angle at the middle point of three, in degrees (0-180).
+pub fn angle_deg(p: &[[f32; 2]]) -> f64 {
+    if p.len() < 3 {
+        return 0.0;
+    }
+    let (a, v, b) = (p[0], p[1], p[2]);
+    let (ux, uy) = ((a[0] - v[0]) as f64, (a[1] - v[1]) as f64);
+    let (wx, wy) = ((b[0] - v[0]) as f64, (b[1] - v[1]) as f64);
+    let d = (ux.hypot(uy) * wx.hypot(wy)).max(1e-12);
+    ((ux * wx + uy * wy) / d).clamp(-1.0, 1.0).acos().to_degrees()
+}
+
+/// Points along the circular arc from `a` through `m` to `b` (excluding
+/// `a`, including `b`), at most `step_deg` apart. Straight if collinear.
+pub fn arc_points(a: [f32; 2], m: [f32; 2], b: [f32; 2], step_deg: f64) -> Vec<[f32; 2]> {
+    let (ax, ay, mx, my, bx, by) = (a[0] as f64, a[1] as f64, m[0] as f64, m[1] as f64, b[0] as f64, b[1] as f64);
+    let d = 2.0 * (ax * (my - by) + mx * (by - ay) + bx * (ay - my));
+    if d.abs() < 1e-9 {
+        return vec![b];
+    }
+    let sq = |x: f64, y: f64| x * x + y * y;
+    let cx = (sq(ax, ay) * (my - by) + sq(mx, my) * (by - ay) + sq(bx, by) * (ay - my)) / d;
+    let cy = (sq(ax, ay) * (bx - mx) + sq(mx, my) * (ax - bx) + sq(bx, by) * (mx - ax)) / d;
+    let r = (ax - cx).hypot(ay - cy);
+    let ang = |x: f64, y: f64| (y - cy).atan2(x - cx);
+    let (ta, tm, tb) = (ang(ax, ay), ang(mx, my), ang(bx, by));
+    let tau = std::f64::consts::TAU;
+    let norm = |t: f64| ((t % tau) + tau) % tau;
+    // Go from a to b in the direction that passes through m.
+    let (ccw_m, ccw_b) = (norm(tm - ta), norm(tb - ta));
+    let sweep = if ccw_m <= ccw_b { ccw_b } else { ccw_b - tau };
+    let n = ((sweep.abs().to_degrees() / step_deg).ceil() as usize).max(2);
+    (1..=n)
+        .map(|i| {
+            let t = ta + sweep * i as f64 / n as f64;
+            if i == n {
+                b
+            } else {
+                [(cx + r * t.cos()) as f32, (cy + r * t.sin()) as f32]
+            }
+        })
+        .collect()
 }
 
 // -------------------------------------------------------------- formatting
@@ -504,6 +603,7 @@ pub fn fmt_qty(q: Qty, units: Units) -> String {
         Qty::Area { area, volume: Some(v), .. } => format!("{} \u{00B7} {}", fmt_area(area, units), fmt_volume(v, units)),
         Qty::Area { area, .. } => fmt_area(area, units),
         Qty::Count(n) => format!("{n} ea"),
+        Qty::Angle(d) => format!("{d:.1}\u{00B0}"),
         Qty::Unscaled => "no scale".into(),
     }
 }
@@ -682,7 +782,7 @@ impl Takeoff {
                 }
             }
             Qty::Count(n) => add(n as f64, p.per_ea),
-            Qty::Unscaled => {}
+            Qty::Angle(_) | Qty::Unscaled => {}
         }
         if let Some(w) = m.wall_area(scale) {
             add(w / 144.0, p.per_sf);
@@ -703,6 +803,7 @@ impl Takeoff {
                 t.vol += volume.unwrap_or(0.0);
             }
             Qty::Count(n) => t.count += n,
+            Qty::Angle(_) => {}
             Qty::Unscaled => t.unscaled += 1,
         }
         t.wall += m.wall_area(scale).unwrap_or(0.0);
@@ -905,6 +1006,7 @@ impl Takeoff {
                     volume.map(|v| (n(v * u.vol), u.vol_unit)).unwrap_or_else(none),
                 ),
                 Qty::Count(c) => ((c.to_string(), "EA"), none(), none()),
+                Qty::Angle(d) => ((format!("{d:.2}"), "deg"), none(), none()),
                 Qty::Unscaled => ((String::new(), "no scale"), none(), none()),
             };
             let (wall, wall_unit) = match m.wall_area(scale) {
@@ -962,6 +1064,49 @@ pub struct ExportUnits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn angles_arcs_circles() {
+        assert!((angle_deg(&[[10.0, 0.0], [0.0, 0.0], [0.0, 10.0]]) - 90.0).abs() < 1e-9);
+        assert!((angle_deg(&[[10.0, 0.0], [0.0, 0.0], [10.0, 10.0]]) - 45.0).abs() < 1e-6);
+        // Half circle from (0,0) through (50,50) to (100,0): radius 50.
+        let arc = arc_points([0.0, 0.0], [50.0, 50.0], [100.0, 0.0], 6.0);
+        assert_eq!(*arc.last().unwrap(), [100.0, 0.0]);
+        assert!(arc.iter().all(|p| ((p[0] - 50.0).hypot(p[1]) - 50.0).abs() < 0.01), "{arc:?}");
+        assert!(arc.iter().any(|p| p[1] > 49.0), "goes through the middle point side");
+        assert!(arc.len() >= 30);
+        // Collinear: straight.
+        assert_eq!(arc_points([0.0, 0.0], [5.0, 0.0], [10.0, 0.0], 6.0), vec![[10.0, 0.0]]);
+        // A circle 96 DIP across at 1/8" scale (1 real inch per DIP): 8' dia.
+        let s = Scale::from_ratio("1/8", 96.0);
+        let m = Measure {
+            id: 1,
+            sheet: 0,
+            kind: Kind::Circle,
+            points: vec![[0.0, 0.0], [48.0, 0.0]],
+            group: "G".into(),
+            layer: DEFAULT_LAYER.into(),
+            ends: EndStyle::None,
+            label_offset: None,
+            leader: EndStyle::None,
+            holes: Vec::new(),
+            depth_in: None,
+            slope: None,
+            height_in: None,
+            source: None,
+        };
+        match m.qty(Some(&s)) {
+            Qty::Area { area, perimeter, .. } => {
+                assert!((area / 144.0 - std::f64::consts::PI * 16.0).abs() < 1e-6, "{area}");
+                assert!((perimeter / 12.0 - std::f64::consts::PI * 8.0).abs() < 1e-6);
+            }
+            q => panic!("{q:?}"),
+        }
+        let p = Measure { kind: Kind::Perimeter, points: vec![[0.0, 0.0], [96.0, 0.0], [96.0, 96.0], [0.0, 96.0]], ..m.clone() };
+        assert_eq!(p.qty(Some(&s)), Qty::Length(384.0));
+        let a = Measure { kind: Kind::Angle, points: vec![[10.0, 0.0], [0.0, 0.0], [0.0, 10.0]], ..m };
+        assert_eq!(a.qty(None), Qty::Angle(90.0));
+    }
 
     #[test]
     fn parses_lengths() {

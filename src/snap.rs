@@ -8,6 +8,8 @@ use std::collections::HashMap;
 pub enum SnapKind {
     /// End of a line or corner of a shape.
     Endpoint,
+    /// Where two lines cross.
+    Intersection,
     /// Somewhere along a line.
     OnLine,
 }
@@ -155,6 +157,30 @@ impl SnapIndex {
         if let Some((q, _)) = best {
             return Some((q, SnapKind::Endpoint));
         }
+        // Crossings of the lines near the cursor.
+        let mut ids: Vec<u32> = Vec::new();
+        for dx in -r..=r {
+            for dy in -r..=r {
+                ids.extend(self.segs.get(&(cx + dx, cy + dy)).into_iter().flatten());
+            }
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        ids.truncate(400);
+        let mut best: Option<([f32; 2], f32)> = None;
+        for (i, &a) in ids.iter().enumerate() {
+            for &b in &ids[i + 1..] {
+                if let Some(q) = crossing(self.seg_list[a as usize], self.seg_list[b as usize]) {
+                    let d2 = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2);
+                    if d2 <= tol2 && best.is_none_or(|(_, bd)| d2 < bd) {
+                        best = Some((q, d2));
+                    }
+                }
+            }
+        }
+        if let Some((q, _)) = best {
+            return Some((q, SnapKind::Intersection));
+        }
         let mut best: Option<([f32; 2], f32)> = None;
         for dx in -r..=r {
             for dy in -r..=r {
@@ -175,9 +201,36 @@ impl SnapIndex {
     }
 }
 
+/// Where two segments cross (not just touch at an end), if they do.
+fn crossing(s: [[f32; 2]; 2], t: [[f32; 2]; 2]) -> Option<[f32; 2]> {
+    let (p, r) = (s[0], [s[1][0] - s[0][0], s[1][1] - s[0][1]]);
+    let (q, u) = (t[0], [t[1][0] - t[0][0], t[1][1] - t[0][1]]);
+    let den = r[0] * u[1] - r[1] * u[0];
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let qp = [q[0] - p[0], q[1] - p[1]];
+    let a = (qp[0] * u[1] - qp[1] * u[0]) / den;
+    let b = (qp[0] * r[1] - qp[1] * r[0]) / den;
+    let eps = 1e-4;
+    (a > eps && a < 1.0 - eps && b > eps && b < 1.0 - eps).then(|| [p[0] + a * r[0], p[1] + a * r[1]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snaps_to_crossings() {
+        // Two grid lines crossing at (50, 50), far from any end.
+        let segs = [[[0.0, 50.0], [100.0, 50.0]], [[50.0, 0.0], [50.0, 100.0]]];
+        let idx = SnapIndex::build(&segs, 8.0);
+        let (q, k) = idx.snap([53.0, 47.5], 6.0).unwrap();
+        assert_eq!(k, SnapKind::Intersection);
+        assert!((q[0] - 50.0).abs() < 1e-3 && (q[1] - 50.0).abs() < 1e-3, "{q:?}");
+        // Farther along a line: on the line, not the crossing.
+        assert_eq!(idx.snap([80.0, 52.0], 6.0).unwrap().1, SnapKind::OnLine);
+    }
 
     #[test]
     fn snaps_to_corners_then_lines() {

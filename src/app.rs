@@ -360,6 +360,10 @@ pub struct App {
     auto_busy: usize,
     /// Auto area / count waiting for the sheet's line work.
     pending_auto: Option<auto::PendingAuto>,
+    /// R pressed while drawing: the next side is an arc.
+    arc_next: bool,
+    /// The arc's middle point, once clicked.
+    arc_mid: Option<[f32; 2]>,
     /// A password was just tried for this file (a new failure = wrong).
     pw_retry: Option<PathBuf>,
     /// Settings > Install was clicked (handled outside the App borrow).
@@ -732,6 +736,8 @@ impl App {
             auto: auto::AutoChannel::new(),
             auto_busy: 0,
             pending_auto: None,
+            arc_next: false,
+            arc_mid: None,
             pw_retry: None,
             pending_install: false,
             mdraft: None,
