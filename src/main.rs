@@ -8,6 +8,7 @@ mod app;
 mod crash;
 mod diff;
 mod fill;
+mod formula;
 mod gfx;
 mod import;
 mod install;

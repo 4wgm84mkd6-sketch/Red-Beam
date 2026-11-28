@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 22] = [
+const STEPS: [&str; 23] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -41,6 +41,7 @@ const STEPS: [&str; 22] = [
     "20-auto-results",
     "21-new-measures",
     "22-measure-results",
+    "23-custom-columns",
 ];
 
 pub struct Smoke {
@@ -449,6 +450,42 @@ impl App {
                         sm.note(format!("measure: {l}"));
                     }
                 }
+            }
+            "23-custom-columns" => {
+                // Typed the way a user would: the columns prompt, then the
+                // group's inputs prompt.
+                self.set_tool(Tool::Select);
+                self.prompt = Some(super::tools::Prompt {
+                    title: String::new(),
+                    hint: String::new(),
+                    text: "SF with waste = SF * (1 + waste/100)\nLabour hours = ROUNDUP(SF * hours_per_sf, 1)\nColumns per EA = EA".into(),
+                    purpose: super::tools::PromptFor::Columns,
+                });
+                self.prompt_confirm();
+                if let Some(i) = self.takeoff.groups.iter().position(|g| g.name == self.group) {
+                    self.prompt = Some(super::tools::Prompt {
+                        title: String::new(),
+                        hint: String::new(),
+                        text: "waste = 10, hours_per_sf = 0.02".into(),
+                        purpose: super::tools::PromptFor::GroupInputs(i),
+                    });
+                    self.prompt_confirm();
+                }
+                let lines: Vec<String> = self
+                    .takeoff
+                    .group_totals()
+                    .iter()
+                    .flat_map(|(g, t)| self.takeoff.column_values(g, t).into_iter().map(move |(n, v)| format!("{}: {n} = {v:?}", g.name)))
+                    .collect();
+                if let Some(sm) = self.smoke.as_mut() {
+                    if lines.iter().any(|l| l.contains("Err")) {
+                        sm.note("ERROR: a custom column could not be evaluated");
+                    }
+                    for l in lines {
+                        sm.note(format!("column: {l}"));
+                    }
+                }
+                self.show_qty = true;
             }
             _ => {}
         }

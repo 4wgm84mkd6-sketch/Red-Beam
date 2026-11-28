@@ -95,11 +95,32 @@ pub fn write(t: &Takeoff, path: &Path, title: &str, sheet_name: &dyn Fn(u32) -> 
         "$ / EA".into(),
         "Cost".into(),
     ];
+    // Custom columns: the inputs they use (yellow, editable), then the
+    // formula columns themselves, as live Excel formulas.
+    let inputs = t.input_names();
+    let input_col = |i: usize| 12 + i as u16;
+    let formula_col = |i: usize| 12 + inputs.len() as u16 + i as u16;
+    let mut h = h.to_vec();
+    h.extend(inputs.iter().cloned());
+    h.extend(t.columns.iter().map(|c| c.name.clone()));
     let hr: Vec<&str> = h.iter().map(|s| s.as_str()).collect();
     headers(ws, 3, &hr, &f)?;
     let price = f.money.clone().set_background_color(Color::RGB(0xFFF8C5));
+    let input_fmt = f.num.clone().set_background_color(Color::RGB(0xFFF8C5));
     let groups = t.group_totals();
     let first = 4u32;
+    let builtin_col = |name: &str| -> Option<u16> {
+        Some(match name {
+            "LF" => 1,
+            "SF" => 2,
+            "PERIM" => 3,
+            "WALL" => 4,
+            "CY" => 5,
+            "EA" => 6,
+            "COST" => 11,
+            _ => return None,
+        })
+    };
     for (i, (g, tot)) in groups.iter().enumerate() {
         let r = first + i as u32;
         ws.write_string_with_format(r, 0, &g.name, &f.text)?;
@@ -126,6 +147,24 @@ pub fn write(t: &Takeoff, path: &Path, title: &str, sheet_name: &dyn Fn(u32) -> 
         } else {
             ws.write_number_with_format(r, 11, tot.cost, &f.money)?;
         }
+        for (i, name) in inputs.iter().enumerate() {
+            match g.vars.get(name) {
+                Some(v) => ws.write_number_with_format(r, input_col(i), *v, &input_fmt)?,
+                None => ws.write_blank(r, input_col(i), &input_fmt)?,
+            };
+        }
+        let values = t.column_values(g, tot);
+        for (i, c) in t.columns.iter().enumerate() {
+            let cell = |v: &str| {
+                builtin_col(v).or_else(|| inputs.iter().position(|x| x == v).map(input_col)).map(|c| format!("{}{n}", col(c)))
+            };
+            let excel = crate::formula::parse(&c.formula).and_then(|e| crate::formula::to_excel(&e, &cell));
+            match (excel, &values[i].1) {
+                (Ok(x), Ok(v)) => ws.write_formula_with_format(r, formula_col(i), Formula::new(format!("={x}")).set_result(format!("{v:.4}")), &f.num)?,
+                (Ok(x), Err(_)) => ws.write_formula_with_format(r, formula_col(i), Formula::new(format!("={x}")), &f.num)?,
+                (Err(e), _) => ws.write_string_with_format(r, formula_col(i), format!("formula error: {e}"), &f.note)?,
+            };
+        }
     }
     let tr = first + groups.len() as u32;
     ws.write_string_with_format(tr, 0, "TOTAL", &f.total_label)?;
@@ -141,6 +180,20 @@ pub fn write(t: &Takeoff, path: &Path, title: &str, sheet_name: &dyn Fn(u32) -> 
     ];
     for c in 7..11 {
         ws.write_blank(tr, c, &f.total_label)?;
+    }
+    for i in 0..inputs.len() {
+        ws.write_blank(tr, input_col(i), &f.total_label)?;
+    }
+    for i in 0..t.columns.len() {
+        let c = formula_col(i);
+        if groups.is_empty() {
+            ws.write_blank(tr, c, &f.total_label)?;
+        } else {
+            let l = col(c);
+            let total: f64 = groups.iter().filter_map(|(g, tot)| t.column_values(g, tot)[i].1.clone().ok()).sum();
+            let formula = format!("=SUM({l}{}:{l}{})", first + 1, tr);
+            ws.write_formula_with_format(tr, c, Formula::new(formula).set_result(format!("{total:.4}")), &f.total_num)?;
+        }
     }
     for (c, v, fmt) in cols {
         if groups.is_empty() {
@@ -159,6 +212,16 @@ pub fn write(t: &Takeoff, path: &Path, title: &str, sheet_name: &dyn Fn(u32) -> 
         ws.set_column_width(c, 10)?;
     }
     ws.set_column_width(11, 15)?;
+    for c in 12..12 + (inputs.len() + t.columns.len()) as u16 {
+        ws.set_column_width(c, 14)?;
+    }
+    if !t.columns.is_empty() {
+        let r = tr + 2;
+        ws.write_string_with_format(r, 0, "Custom columns:", &f.note)?;
+        for (i, c) in t.columns.iter().enumerate() {
+            ws.write_string_with_format(r + 1 + i as u32, 0, format!("{} = {}", c.name, c.formula), &f.note)?;
+        }
+    }
     ws.set_freeze_panes(4, 1)?;
 
     // --------------------------------------------------------- By sheet
@@ -291,12 +354,26 @@ mod tests {
         t.add(0, Kind::Area, vec![[0.0, 0.0], [192.0, 0.0], [192.0, 96.0], [0.0, 96.0]], "Flooring", "Base");
         t.add(0, Kind::Count, vec![[1.0, 1.0], [2.0, 2.0]], "Flooring", "Base");
         t.groups[0].prices = Prices { per_sf: Some(4.5), per_ea: Some(12.0), ..Default::default() };
+        // 128 SF with 10% waste -> 140.8; labour 0.05 h/SF -> 6.4 h.
+        t.groups[0].vars.insert("waste".into(), 10.0);
+        t.groups[0].vars.insert("hours_per_sf".into(), 0.05);
+        t.columns.push(crate::takeoff::Column { name: "SF with waste".into(), formula: "SF * (1 + waste/100)".into() });
+        t.columns.push(crate::takeoff::Column { name: "Labour hours".into(), formula: "SF * hours_per_sf".into() });
+        let g = &t.groups[0];
+        let tot = &t.group_totals()[0].1;
+        let vals = t.column_values(g, tot);
+        assert!((vals[0].1.clone().unwrap() - 140.8).abs() < 1e-6, "{vals:?}");
+        assert!((vals[1].1.clone().unwrap() - 6.4).abs() < 1e-6);
+        assert_eq!(t.input_names(), vec!["hours_per_sf".to_string(), "waste".to_string()]);
         let dir = std::env::temp_dir().join(format!("rb-xlsx-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("t.xlsx");
         write(&t, &p, "A-101", &|i| format!("Sheet {}", i + 1)).unwrap();
         let bytes = std::fs::read(&p).unwrap();
         assert!(bytes.starts_with(b"PK"), "xlsx is a zip");
+        if let Ok(keep) = std::env::var("RB_KEEP_XLSX") {
+            let _ = std::fs::copy(&p, keep);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

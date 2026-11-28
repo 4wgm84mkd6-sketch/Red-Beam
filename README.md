@@ -189,11 +189,16 @@ The takeoff toolbar sits at the top-left of the drawing.
    * **Wall height** on a length adds a **wall area**, e.g. drywall or paint, priced per SF.
 8. **Detail scales:** in **Scale ▾ → Add a detail scale**, drag a box around a detail drawn at a different scale (e.g. a 1/4" detail on a 1/8" plan), then pick its scale or calibrate inside it. Measurements whose first point is inside the box use that scale. Remove one from the same menu.
 9. **Presets ▾** (Bluebeam's Tool Chest): set up a tool or select a configured measurement, then **Save current tool as a preset**, e.g. *6" slab* (Volume, Concrete group, 6" depth) or *Type A wall* (Length, 9' wall height). Click a preset to measure with all its settings. Markup presets keep colour, width and font. Presets are saved with your settings and work in every drawing.
-10. **Quantities** (`Q`): totals per group (length, area, perimeter, count) across all sheets, with warnings for sheets that have no scale.
-11. **Export ▾:**
+10. **Custom columns:** add your own quantities on top of the measurements, for example waste, labour hours or crew days.
+    * **Group ▾ → Custom columns…**: one column per line, written `Name = formula`. Formulas can use each group's quantities: `LF` length, `SF` area, `PERIM` perimeter, `WALL` wall area, `CY` volume, `EA` count and `COST`. In metric, the same names hold metres, m² and m³. They can also use inputs you name yourself, plus `+ - * / ^ ( )`, `%`, `MIN`, `MAX`, `ROUND`, `ROUNDUP`, `ROUNDDOWN` and `ABS`.
+    * **Group ▾ → (group) → Inputs**: each group's own input values, e.g. `waste = 10, hours_per_sf = 0.02`.
+
+    Example: `SF with waste = SF * (1 + waste/100)`, `Labour hours = SF * hours_per_sf`, `Crew days = ROUNDUP(SF * hours_per_sf / (crew * 8), 0)`. The quantities panel shows each column under its group. The Excel Summary gets one yellow column per input and one column per formula, as live Excel formulas: change an input in Excel and the columns recalculate.
+11. **Quantities** (`Q`): totals per group (length, area, perimeter, count) across all sheets, with warnings for sheets that have no scale.
+12. **Export ▾:**
    * **Excel workbook:** a *Summary* tab with each group's quantities, unit prices (editable, highlighted yellow) and live cost formulas with totals; a *By sheet* tab; and an *Items* tab with every measurement, filterable.
    * **CSV:** the same data as plain text.
-12. **Units ▾:** feet-inches (default), decimal feet, or metric.
+13. **Units ▾:** feet-inches (default), decimal feet, or metric.
 
 Takeoffs save automatically to `<drawing name>.redbeam.json` next to the PDF. If that folder is read-only, they go to `%LOCALAPPDATA%\Red-Beam\takeoffs`. **The PDF itself is never modified.** Quantities are computed from each sheet's current scale, so correcting a calibration updates every measurement on that sheet.
 
@@ -317,6 +322,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/fill.rs` | Auto area: rasterize line work, bridge openings, fill, trace outline and cut-outs (unit-tested) |
 | `src/symbols.rs` | Auto count: find every copy of a boxed symbol in the vector line work, with rotations (unit-tested) |
 | `src/app/auto.rs` | Auto area / auto count tools |
+| `src/formula.rs` | Custom column formulas: parse, evaluate, translate to Excel (unit-tested) |
 | `src/app/tabs.rs` | Document tabs (park and restore per-document state), tab strip |
 | `src/app/find.rs` | Find / Go to sheet UI, highlighted hits, clickable sheet links |
 | `src/snap.rs` | Snap index over a sheet's line work: nearest corner, else nearest point on a line (unit-tested) |

@@ -181,6 +181,10 @@ pub enum PromptFor {
     SheetRange { delete: bool },
     /// Widest opening auto area bridges.
     FillGap,
+    /// Custom column definitions (multi-line).
+    Columns,
+    /// Inputs of group `i` for custom columns.
+    GroupInputs(usize),
     /// Password for a protected PDF (open it, or compare against it).
     Password { path: std::path::PathBuf, compare: bool },
 }
@@ -258,6 +262,8 @@ const CMD_PRICE_LF: usize = 12_000;
 const CMD_PRICE_SF: usize = 13_000;
 const CMD_PRICE_CY: usize = 14_000;
 const CMD_PRICE_EA: usize = 15_000;
+const CMD_GROUP_INPUTS: usize = 17_000;
+const CMD_COLUMNS: usize = 941;
 const CMD_SET_GROUP: usize = 1000;
 const CMD_SET_LAYER: usize = 2000;
 const CMD_ENDS: usize = 3000;
@@ -285,6 +291,14 @@ pub(super) fn sep() -> MenuItem {
 }
 pub(super) fn submenu(label: impl Into<String>, children: Vec<MenuItem>) -> MenuItem {
     MenuItem { id: 0, label: label.into(), checked: false, separator: false, children }
+}
+
+/// "waste = 10, hours_per_sf = 0.02" (or "none").
+fn inputs_text(g: &takeoff::Group) -> String {
+    if g.vars.is_empty() {
+        return "none".into();
+    }
+    g.vars.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join(", ")
 }
 
 /// The More tools button shows the tool in use from its menu.
@@ -760,6 +774,7 @@ impl App {
                                 item(CMD_PRICE_SF + i, format!("Price per SF (areas, walls): {}\u{2026}", money(p.per_sf)), false),
                                 item(CMD_PRICE_CY + i, format!("Price per CY: {}\u{2026}", money(p.per_cy)), false),
                                 item(CMD_PRICE_EA + i, format!("Price per EA: {}\u{2026}", money(p.per_ea)), false),
+                                item(CMD_GROUP_INPUTS + i, format!("Inputs for custom columns: {}\u{2026}", inputs_text(g)), false),
                                 sep(),
                                 item(CMD_GROUP_RENAME + i, "Rename\u{2026}", false),
                             ],
@@ -772,6 +787,11 @@ impl App {
                     v.push(sep());
                 }
                 v.push(item(CMD_NEW_GROUP, "New group\u{2026}", false));
+                v.push(item(
+                    CMD_COLUMNS,
+                    if self.takeoff.columns.is_empty() { "Custom columns (waste, labour, crew days\u{2026})\u{2026}".to_string() } else { format!("Custom columns ({})\u{2026}", self.takeoff.columns.len()) },
+                    false,
+                ));
                 v
             }
             MenuKind::Layer => {
@@ -1030,6 +1050,26 @@ impl App {
         let idx = |base: usize| cmd.checked_sub(base).filter(|i| *i < n);
         if cmd == CMD_NEW_GROUP {
             self.ask_new_group(None);
+        } else if cmd == CMD_COLUMNS {
+            let text = self.takeoff.columns.iter().map(|c| format!("{} = {}", c.name, c.formula)).collect::<Vec<_>>().join("\n");
+            self.prompt = Some(Prompt {
+                title: "Custom columns \u{2014} one per line: Name = formula".into(),
+                hint: "Use LF, SF, PERIM, WALL, CY, EA, COST and each group's inputs, e.g. Labour hours = SF * hours_per_sf".into(),
+                text: if text.is_empty() { "SF with waste = SF * (1 + waste/100)\nLabour hours = SF * hours_per_sf".into() } else { text },
+                purpose: PromptFor::Columns,
+            });
+        } else if let Some(i) = idx(CMD_GROUP_INPUTS) {
+            let g = &self.takeoff.groups[i];
+            let mut names = self.takeoff.input_names();
+            names.retain(|n| !g.vars.contains_key(n));
+            let mut parts: Vec<String> = g.vars.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+            parts.extend(names.into_iter().map(|n| format!("{n} = ")));
+            self.prompt = Some(Prompt {
+                title: format!("{} \u{2014} inputs for custom columns", g.name),
+                hint: "name = value, separated by commas, e.g. waste = 10, hours_per_sf = 0.02".into(),
+                text: parts.join(", "),
+                purpose: PromptFor::GroupInputs(i),
+            });
         } else if let Some(i) = idx(CMD_GROUP_ACTIVE) {
             self.group = self.takeoff.groups[i].name.clone();
         } else if let Some(i) = idx(CMD_GROUP_RENAME) {
@@ -1863,7 +1903,7 @@ impl App {
     /// Keyboard for takeoffs. Returns true if handled.
     pub(super) fn tools_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
         if self.prompt.is_some() {
-            let multiline = matches!(self.prompt.as_ref().map(|p| &p.purpose), Some(PromptFor::MarkupText { .. }));
+            let multiline = matches!(self.prompt.as_ref().map(|p| &p.purpose), Some(PromptFor::MarkupText { .. } | PromptFor::Columns));
             let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             match vk {
                 VK_RETURN if multiline && shift => {
@@ -1970,7 +2010,11 @@ impl App {
     /// Typed characters while a prompt is open. Returns true if consumed.
     pub(super) fn tools_char(&mut self, c: char) -> bool {
         let Some(p) = self.prompt.as_mut() else { return false };
-        let max = if matches!(p.purpose, PromptFor::MarkupText { .. }) { 4000 } else { 40 };
+        let max = match p.purpose {
+            PromptFor::MarkupText { .. } | PromptFor::Columns => 4000,
+            PromptFor::GroupInputs(_) => 400,
+            _ => 40,
+        };
         if !c.is_control() && p.text.chars().count() < max {
             p.text.push(c);
             self.invalidate();
@@ -2118,6 +2162,36 @@ impl App {
                 }
             }
             PromptFor::MarkupText { id } => self.set_markup_text(id, p.text.clone()),
+            PromptFor::Columns => {
+                let mut cols = Vec::new();
+                let mut errors = Vec::new();
+                for line in p.text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                    match line.split_once('=') {
+                        Some((name, f)) if !name.trim().is_empty() => match crate::formula::parse(f) {
+                            Ok(_) => cols.push(takeoff::Column { name: name.trim().to_string(), formula: f.trim().to_string() }),
+                            Err(e) => errors.push(format!("{}: {e}", name.trim())),
+                        },
+                        _ => errors.push(format!("\u{201C}{line}\u{201D} needs Name = formula")),
+                    }
+                }
+                self.takeoff.columns = cols;
+                self.save_takeoff();
+                self.show_qty = true;
+                self.status = Some(if errors.is_empty() {
+                    format!("{} custom column(s). Set each group's inputs from Group \u{25BE}.", self.takeoff.columns.len())
+                } else {
+                    format!("Skipped: {}", errors.join("; "))
+                });
+            }
+            PromptFor::GroupInputs(i) => match crate::formula::parse_inputs(&p.text.split(',').filter(|part| !part.trim().ends_with('=')).collect::<Vec<_>>().join(",")) {
+                Ok(vals) if i < self.takeoff.groups.len() => {
+                    self.takeoff.groups[i].vars = vals.into_iter().collect();
+                    self.save_takeoff();
+                    self.show_qty = true;
+                }
+                Ok(_) => {}
+                Err(e) => self.status = Some(e),
+            },
             PromptFor::FillGap => match takeoff::parse_len(&p.text) {
                 Some(v) if v > 0.0 => {
                     self.takeoff.fill_gap_in = Some(v);
@@ -2668,7 +2742,7 @@ impl App {
             let (cw, ch) = self.canvas();
             // Centre in the area right of the side panel.
             let (l0, cw) = (self.left_inset(), cw - self.left_inset());
-            let multiline = matches!(p.purpose, PromptFor::MarkupText { .. });
+            let multiline = matches!(p.purpose, PromptFor::MarkupText { .. } | PromptFor::Columns);
             let field_h = if multiline { 150.0 } else { 34.0 };
             let (w, h) = (if multiline { 600.0 } else { 460.0 } * s, (96.0 + field_h) * s);
             let w = w.min(cw - 16.0 * s);
@@ -2759,6 +2833,13 @@ impl App {
                 line(&mut y, &format!("Cost\t{}", takeoff::fmt_money(t.cost)), 0x81c784, 16.0 * s);
                 grand += t.cost;
                 any_price = true;
+            }
+            for (name, v) in self.takeoff.column_values(g, &t) {
+                let txt = match v {
+                    Ok(v) => format!("{name}\t{}", takeoff::group_thousands(v, 2)),
+                    Err(e) => format!("{name}\t\u{2014} ({e})"),
+                };
+                line(&mut y, &txt, 0x90caf9, 16.0 * s);
             }
             y += 6.0 * s;
         }

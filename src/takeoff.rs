@@ -85,7 +85,21 @@ pub struct Group {
     pub color: u32,
     #[serde(default)]
     pub prices: Prices,
+    /// Inputs for custom columns, e.g. waste = 10, hours_per_sf = 0.02.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub vars: std::collections::BTreeMap<String, f64>,
 }
+
+/// A custom quantity column: a name and a formula over the group's
+/// quantities (LF, SF, PERIM, WALL, CY, EA, COST) and its inputs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    pub name: String,
+    pub formula: String,
+}
+
+/// Names a column formula can use for a group's own quantities.
+pub const BUILTIN_VARS: [&str; 7] = ["LF", "SF", "PERIM", "WALL", "CY", "EA", "COST"];
 
 /// Unit prices for a group, in dollars per LF / SF / CY / EA. Wall areas
 /// are priced per SF.
@@ -235,6 +249,9 @@ pub struct Takeoff {
     /// show twice).
     #[serde(default)]
     pub hide_pdf_annots: bool,
+    /// Custom quantity columns (formulas per group).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<Column>,
     /// Widest opening auto area bridges (real inches; default 4'-0").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fill_gap_in: Option<f64>,
@@ -848,7 +865,7 @@ impl Takeoff {
         let name = if name.is_empty() { "General" } else { name };
         if !self.groups.iter().any(|g| g.name == name) {
             let color = PALETTE[self.groups.len() % PALETTE.len()];
-            self.groups.push(Group { name: name.to_string(), color, prices: Prices::default() });
+            self.groups.push(Group { name: name.to_string(), color, prices: Prices::default(), vars: Default::default() });
         }
         name.to_string()
     }
@@ -975,6 +992,48 @@ impl Takeoff {
                 decimals: 2,
             },
         }
+    }
+
+    /// A group's value for a built-in column name (export units).
+    pub fn builtin_value(&self, name: &str, t: &Totals) -> Option<f64> {
+        let u = self.export_units();
+        Some(match name {
+            "LF" => t.len * u.len,
+            "SF" => t.area * u.area,
+            "PERIM" => t.perimeter * u.len,
+            "WALL" => t.wall * u.area,
+            "CY" => t.vol * u.vol,
+            "EA" => t.count as f64,
+            "COST" => t.cost,
+            _ => return None,
+        })
+    }
+
+    /// Custom column values for a group: (name, value or why not).
+    pub fn column_values(&self, g: &Group, t: &Totals) -> Vec<(String, Result<f64, String>)> {
+        self.columns
+            .iter()
+            .map(|c| {
+                let v = crate::formula::parse(&c.formula).and_then(|e| {
+                    crate::formula::eval(&e, &|n| self.builtin_value(n, t).or_else(|| g.vars.get(n).copied()))
+                });
+                (c.name.clone(), v)
+            })
+            .collect()
+    }
+
+    /// Names of the inputs custom columns use (not built-ins), plus every
+    /// input any group has, sorted.
+    pub fn input_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.groups.iter().flat_map(|g| g.vars.keys().cloned()).collect();
+        for c in &self.columns {
+            if let Ok(e) = crate::formula::parse(&c.formula) {
+                names.extend(crate::formula::vars(&e).into_iter().filter(|v| !BUILTIN_VARS.contains(&v.as_str())));
+            }
+        }
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Spreadsheet export: one row per measurement plus group totals.
