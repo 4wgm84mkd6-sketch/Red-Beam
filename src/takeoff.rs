@@ -217,6 +217,9 @@ pub struct Takeoff {
     /// show twice).
     #[serde(default)]
     pub hide_pdf_annots: bool,
+    /// Widest opening auto area bridges (real inches; default 4'-0").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill_gap_in: Option<f64>,
     /// PDF layers (CAD exports) not drawn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_layers: Vec<String>,

@@ -715,8 +715,8 @@ fn run(index: usize, shared: Arc<Shared>, gpu: GpuChoice, tx: Sender<Msg>, hwnd:
                         Some(DocHandle::Pdfium { doc, sizes }) => {
                             let size = sizes.get(job.page as usize).copied().unwrap_or((1.0, 1.0));
                             match doc.line_work(job.page, size, &cancel) {
-                                Ok(Some(segs)) => {
-                                    snap = Some(Ok(SnapIndex::build(&segs, 8.0)));
+                                Ok(Some((segs, dashed))) => {
+                                    snap = Some(Ok(SnapIndex::build_flagged(&segs, &dashed, 8.0)));
                                     Ok(None)
                                 }
                                 Ok(None) => Ok(None),

@@ -32,6 +32,7 @@ Red-Beam is a fast Windows PDF viewer for large construction drawing sets. Pages
 | Actual size (100%) | `Ctrl+1` |
 | Zoom in / out | `+` / `−` |
 | Takeoff tools: length / polyline / area / volume / count | `L` / `Y` / `A` / `U` / `C` |
+| Auto area (click inside a room) / auto count (box a symbol) | `D` / `O` |
 | Cut-out in the selected area | `X` |
 | Snap to line work on/off (Alt = place freely) | `S` |
 | Select tool, cancel | `V`, `Esc` |
@@ -155,6 +156,13 @@ The takeoff toolbar sits at the top-left of the drawing.
    * **Area** (`A`): click the corners, then finish. Shows the area in SF and its perimeter.
    * **Volume** (`U`): draw an area, then type a depth or thickness (`6"`, `4 1/2"`, `150mm`). Shows cubic yards (m³ in metric). Any area can get a depth from its right-click menu.
    * **Count** (`C`): click each item, then finish.
+   * **Auto area** (`D`): click inside a room. The area fills out to the walls from the sheet's own line work:
+     * door openings are bridged (up to 4'-0" by default; change it in **Scale ▾**)
+     * columns, shafts and other islands become cut-outs
+     * dashed lines such as grids are ignored
+
+     It works on any shape, including angled walls, and runs in the background. If the room isn't closed (an opening wider than the setting, or a missing wall), it says so and you can draw the area by hand.
+   * **Auto count** (`O`): drag a box around one symbol (a receptacle, a light fixture, a column). Every copy on the sheet is counted, including copies turned 90°, 180° or 270°, and goes into the current group as one count. The markers are shown so you can check them; right-click a marker to remove a wrong one. It matches the drawing's vector line work, so it's exact for CAD and Revit symbols but can't find symbols that are only pictures (scans).
    * **Cut-outs:** select an area and press `X` (or right-click → **Add cut-out**), then outline the shaft, stair or opening. Area is net of cut-outs, and the perimeter includes their edges. Right-click inside a cut-out to remove it. Cut-out corners can be dragged like any other point.
    * **Snap** (`S`, on by default): clicks lock onto line ends and corners (green square) or onto a line (green ×) in the drawing itself. Hold **Alt** to place a point freely. The sheet's line work is read in the background the first time you measure on it (PDFium engine).
    * Hold **Shift** for straight 0°/45°/90° lines. **Ctrl+Z** undoes the last point or measurement. **Esc** cancels.
@@ -299,6 +307,9 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/app/importer.rs` | Import flow: background read, one-time prompt, scales and detail boxes, hiding the PDF's own copies |
 | `src/ocr.rs` | Text recognition for scanned sheets (Windows.Media.Ocr) |
 | `src/install.rs` | Per-user install: copy, Start menu shortcut, PDF Open-with and default-app registration, uninstaller |
+| `src/fill.rs` | Auto area: rasterize line work, bridge openings, fill, trace outline and cut-outs (unit-tested) |
+| `src/symbols.rs` | Auto count: find every copy of a boxed symbol in the vector line work, with rotations (unit-tested) |
+| `src/app/auto.rs` | Auto area / auto count tools |
 | `src/app/tabs.rs` | Document tabs (park and restore per-document state), tab strip |
 | `src/app/find.rs` | Find / Go to sheet UI, highlighted hits, clickable sheet links |
 | `src/snap.rs` | Snap index over a sheet's line work: nearest corner, else nearest point on a line (unit-tested) |

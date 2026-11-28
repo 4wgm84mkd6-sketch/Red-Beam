@@ -70,6 +70,10 @@ pub enum Tool {
     Markup(MKind),
     /// Drag a box around a detail that has its own scale.
     Viewport,
+    /// Click inside a room: area to its walls.
+    AutoArea,
+    /// Drag a box around a symbol: count every copy.
+    AutoCount,
 }
 
 impl Tool {
@@ -79,7 +83,7 @@ impl Tool {
             Tool::Measure(k) => Some(k),
             Tool::Volume | Tool::Cutout(_) => Some(Kind::Area),
             Tool::Calibrate => Some(Kind::Length),
-            Tool::Select | Tool::Markup(_) | Tool::Viewport => None,
+            Tool::Select | Tool::Markup(_) | Tool::Viewport | Tool::AutoArea | Tool::AutoCount => None,
         }
     }
 }
@@ -105,6 +109,8 @@ pub enum TBtn {
     Units,
     Quantities,
     Export,
+    AutoArea,
+    AutoCount,
     // Format bar (selected markups).
     FmtInfo,
     FontDown,
@@ -169,6 +175,8 @@ pub enum PromptFor {
     GoTo,
     PresetName,
     SheetRange { delete: bool },
+    /// Widest opening auto area bridges.
+    FillGap,
     /// Password for a protected PDF (open it, or compare against it).
     Password { path: std::path::PathBuf, compare: bool },
 }
@@ -225,6 +233,7 @@ const CMD_SHOW_ALL: usize = 905;
 const CMD_RESET_LABEL: usize = 906;
 const CMD_DELETE_POINT: usize = 907;
 const CMD_DUPLICATE: usize = 908;
+const CMD_FILL_GAP: usize = 909;
 const CMD_DELETE: usize = 909;
 const CMD_ADD_CUTOUT: usize = 910;
 const CMD_REMOVE_CUTOUT: usize = 911;
@@ -436,7 +445,8 @@ impl App {
 
     /// Does the current tool want snapping data for this sheet?
     pub(super) fn wants_snap(&self) -> bool {
-        self.snap_on && self.takeoff_sheet().is_some() && (self.tool != Tool::Select || self.selected.is_some())
+        self.takeoff_sheet().is_some()
+            && (matches!(self.tool, Tool::AutoArea | Tool::AutoCount) || (self.snap_on && (self.tool != Tool::Select || self.selected.is_some())))
     }
 
     fn selected_measure(&self) -> Option<&Measure> {
@@ -485,7 +495,9 @@ impl App {
             (TBtn::Tool(Kind::Polyline), "Polyline".into(), 72.0, 4.0),
             (TBtn::Tool(Kind::Area), "Area".into(), 52.0, 4.0),
             (TBtn::Volume, "Volume".into(), 64.0, 4.0),
-            (TBtn::Tool(Kind::Count), "Count".into(), 58.0, 8.0),
+            (TBtn::Tool(Kind::Count), "Count".into(), 58.0, 4.0),
+            (TBtn::AutoArea, "Auto area".into(), 84.0, 4.0),
+            (TBtn::AutoCount, "Auto count".into(), 90.0, 8.0),
             (TBtn::Snap, if self.snap_on { "Snap \u{2713}".into() } else { "Snap".into() }, 64.0, 8.0),
             (TBtn::Group, format!("Group: {} \u{25BE}", self.group), 150.0, 4.0),
             (TBtn::Layer, format!("Layer: {} \u{25BE}", self.layer), 140.0, 4.0),
@@ -595,6 +607,8 @@ impl App {
             TBtn::Tool(Kind::Area) => "Area: click corners, Enter to finish  (A)",
             TBtn::Tool(Kind::Count) => "Count: click each item, Enter to finish  (C)",
             TBtn::Volume => "Volume: draw an area, then type the depth  (U)",
+            TBtn::AutoArea => "Auto area: click inside a room; it fills to the walls, bridging doors, cutting out columns  (D)",
+            TBtn::AutoCount => "Auto count: drag a box around one symbol to count every copy on the sheet  (O)",
             TBtn::Snap => "Snap to the drawing's line work  (S; hold Alt to place freely)",
             TBtn::Group => "Group (trade) for new measurements, and its prices",
             TBtn::Layer => "Layer for new measurements; show, hide or lock layers",
@@ -633,6 +647,14 @@ impl App {
             TBtn::Select => self.set_tool(Tool::Select),
             TBtn::Tool(k) => self.set_tool(Tool::Measure(k)),
             TBtn::Volume => self.set_tool(Tool::Volume),
+            TBtn::AutoArea => {
+                self.set_tool(Tool::AutoArea);
+                self.status = Some("Auto area: click inside a room (door openings are bridged)".into());
+            }
+            TBtn::AutoCount => {
+                self.set_tool(Tool::AutoCount);
+                self.status = Some("Auto count: drag a box around one symbol".into());
+            }
             TBtn::Snap => self.toggle_snap(),
             TBtn::Scale => self.pending_menu = Some(MenuKind::Scale),
             TBtn::Group => self.pending_menu = Some(MenuKind::Group),
@@ -684,6 +706,8 @@ impl App {
                 v.push(item(CMD_CLEAR, "Clear this sheet's scale", false));
                 v.push(sep());
                 v.push(item(CMD_ADD_VP, "Add a detail scale (drag a box around a detail)\u{2026}", false));
+                let gap = self.takeoff.fill_gap_in.unwrap_or(super::auto::DEFAULT_GAP_IN);
+                v.push(item(CMD_FILL_GAP, format!("Auto area bridges openings up to {}\u{2026}", takeoff::fmt_len(gap, self.takeoff.units)), false));
                 v.extend(self.viewport_remove_items(CMD_VP_REMOVE));
                 v
             }
@@ -883,6 +907,15 @@ impl App {
         match kind {
             MenuKind::Scale => {
                 let Some(sheet) = sheet else { return };
+                if cmd == CMD_FILL_GAP {
+                    self.prompt = Some(Prompt {
+                        title: "Auto area: widest opening to bridge".into(),
+                        hint: "Doors and openings up to this width are closed off when filling a room, e.g. 4'-0\" or 3'".into(),
+                        text: String::new(),
+                        purpose: PromptFor::FillGap,
+                    });
+                    return;
+                }
                 if cmd == CMD_CALIBRATE {
                     self.set_tool(Tool::Calibrate);
                     self.status = Some("Calibrate: click two points a known distance apart".into());
@@ -1260,7 +1293,12 @@ impl App {
                 true
             }
             Tool::Markup(k) => self.markup_down(k, x, y),
-            Tool::Viewport => self.markup_down(MKind::Rect, x, y),
+            Tool::Viewport | Tool::AutoCount => self.markup_down(MKind::Rect, x, y),
+            Tool::AutoArea => {
+                let p = self.page_pt(x, y);
+                self.auto_fill_at(p);
+                true
+            }
             Tool::Measure(_) | Tool::Volume | Tool::Cutout(_) => {
                 let p = self.place_pt(x, y);
                 self.pending_pts.push(p);
@@ -1823,6 +1861,8 @@ impl App {
             _ if letter(b'C') => self.set_tool(Tool::Measure(Kind::Count)),
             _ if letter(b'V') => self.set_tool(Tool::Select),
             _ if letter(b'U') => self.set_tool(Tool::Volume),
+            _ if letter(b'D') => self.press_tool(TBtn::AutoArea),
+            _ if letter(b'O') => self.press_tool(TBtn::AutoCount),
             _ if letter(b'X') => self.start_cutout(),
             _ if letter(b'S') => self.toggle_snap(),
             _ if letter(b'Q') => {
@@ -1985,6 +2025,14 @@ impl App {
                 }
             }
             PromptFor::MarkupText { id } => self.set_markup_text(id, p.text.clone()),
+            PromptFor::FillGap => match takeoff::parse_len(&p.text) {
+                Some(v) if v > 0.0 => {
+                    self.takeoff.fill_gap_in = Some(v);
+                    self.save_takeoff();
+                    self.status = Some(format!("Auto area now bridges openings up to {}", takeoff::fmt_len(v, self.takeoff.units)));
+                }
+                _ => self.status = Some("Not a length \u{2014} try 4'-0\" or 3'".into()),
+            },
             PromptFor::Password { path, compare } => {
                 crate::pdfium::add_password(&p.text);
                 self.pw_retry = Some(path.clone());
@@ -2400,6 +2448,8 @@ impl App {
                     TBtn::Select => self.tool == Tool::Select,
                     TBtn::Tool(k) => self.tool == Tool::Measure(k),
                     TBtn::Volume => self.tool == Tool::Volume,
+                    TBtn::AutoArea => self.tool == Tool::AutoArea,
+                    TBtn::AutoCount => self.tool == Tool::AutoCount,
                     TBtn::Snap => self.snap_on,
                     TBtn::Scale => self.tool == Tool::Calibrate,
                     TBtn::Quantities => self.show_qty,

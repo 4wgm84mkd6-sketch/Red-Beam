@@ -7,6 +7,7 @@ compile_error!("Red-Beam is a Windows application (it uses Direct2D and Windows.
 mod app;
 mod crash;
 mod diff;
+mod fill;
 mod gfx;
 mod import;
 mod install;
@@ -17,6 +18,7 @@ mod png;
 mod settings;
 mod sheets;
 mod snap;
+mod symbols;
 mod takeoff;
 mod update;
 mod xlsx;

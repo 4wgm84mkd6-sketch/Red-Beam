@@ -240,6 +240,7 @@ pub struct Lib {
     mark_get_param_str: unsafe extern "system" fn(*mut c_void, *const c_char, *mut u16, u32, *mut u32) -> c_int,
     page_remove_object: unsafe extern "system" fn(Page, Obj) -> c_int,
     form_remove_object: unsafe extern "system" fn(Obj, Obj) -> c_int,
+    obj_get_dash_count: unsafe extern "system" fn(Obj) -> c_int,
 }
 unsafe impl Send for Lib {}
 unsafe impl Sync for Lib {}
@@ -381,6 +382,7 @@ fn load_lib() -> Result<Lib, String> {
             mark_get_param_str: sym!("FPDFPageObjMark_GetParamStringValue"),
             page_remove_object: sym!("FPDFPage_RemoveObject"),
             form_remove_object: sym!("FPDFFormObj_RemoveObject"),
+            obj_get_dash_count: sym!("FPDFPageObj_GetDashCount"),
         };
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         (lib.init_library)();
@@ -589,6 +591,9 @@ impl Document {
         Ok(Some(buf))
     }
 }
+
+/// A sheet's line segments (page DIPs) and whether each is drawn dashed.
+pub type LineWork = (Vec<[[f32; 2]; 2]>, Vec<bool>);
 
 /// The PDF layer (optional content group) an object belongs to.
 unsafe fn layer_of(lib: &Lib, obj: Obj) -> Option<String> {
@@ -1244,13 +1249,15 @@ impl Document {
 
     /// All straight segments of the page's line work in page DIPs (curves
     /// contribute their chords), for snapping. `Ok(None)` if cancelled.
-    pub fn line_work(&mut self, page: u32, page_size: (f32, f32), cancel: &AtomicBool) -> Result<Option<Vec<[[f32; 2]; 2]>>, String> {
+    pub fn line_work(&mut self, page: u32, page_size: (f32, f32), cancel: &AtomicBool) -> Result<Option<LineWork>, String> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
             let p = self.page(page)?;
             let lib = self.lib;
             let to_dip = page_to_dip(lib, p, page_size);
             let mut out: Vec<[[f32; 2]; 2]> = Vec::new();
+            // Dashed lines (grids, hidden lines): auto area ignores them.
+            let mut dashed: Vec<bool> = Vec::new();
             // Explicit stack: (object, transform of its parent form).
             let mut stack: Vec<(Obj, Affine)> =
                 (0..(lib.page_count_objects)(p)).rev().map(|i| ((lib.page_get_object)(p, i), to_dip)).collect();
@@ -1268,6 +1275,7 @@ impl Document {
                 let mm = Affine([m.a, m.b, m.c, m.d, m.e, m.f]).then(parent);
                 match (lib.obj_get_type)(obj) {
                     OBJ_PATH => {
+                        let dash = (lib.obj_get_dash_count)(obj) > 0;
                         let (mut prev, mut start): (Option<[f32; 2]>, Option<[f32; 2]>) = (None, None);
                         for i in 0..(lib.path_count_segments)(obj) {
                             let seg = (lib.path_get_segment)(obj, i);
@@ -1280,10 +1288,12 @@ impl Document {
                                 start = Some(q);
                             } else if let Some(a) = prev {
                                 out.push([a, q]);
+                                dashed.push(dash);
                             }
                             if (lib.seg_get_close)(seg) != 0 {
                                 if let Some(s0) = start {
                                     out.push([q, s0]);
+                                    dashed.push(dash);
                                 }
                             }
                             prev = Some(q);
@@ -1297,7 +1307,7 @@ impl Document {
                     _ => {}
                 }
             }
-            Ok(Some(out))
+            Ok(Some((out, dashed)))
         }
     }
 }

@@ -256,6 +256,10 @@ impl App {
             self.status = Some("Drag a box around the detail".into());
             return true;
         }
+        if self.tool == Tool::AutoCount && !dragged {
+            self.status = Some("Drag a box around one whole symbol".into());
+            return true;
+        }
         if dragged {
             self.commit_draft(d);
         } else {
@@ -289,6 +293,10 @@ impl App {
         let boxed = vec![[a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]];
         if self.tool == Tool::Viewport {
             self.viewport_drawn([boxed[0][0], boxed[0][1], boxed[1][0], boxed[1][1]]);
+            return;
+        }
+        if self.tool == Tool::AutoCount {
+            self.auto_count_box([boxed[0][0], boxed[0][1], boxed[1][0], boxed[1][1]]);
             return;
         }
         match d.kind {
@@ -924,6 +932,7 @@ impl App {
 
     pub(super) fn on_bg_msgs(&mut self) {
         self.on_import_msgs();
+        self.on_auto_msgs();
         while let Ok(m) = self.bg_rx.try_recv() {
             self.status = None;
             match m {

@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 17] = [
+const STEPS: [&str; 20] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -36,6 +36,9 @@ const STEPS: [&str; 17] = [
     "15-layer-hidden",
     "16-ocr-scanned",
     "17-ocr-find",
+    "18-auto-area",
+    "19-auto-count",
+    "20-auto-results",
 ];
 
 pub struct Smoke {
@@ -125,7 +128,9 @@ impl App {
             || self.cmp.as_ref().is_some_and(|c| c.opening.is_some())
             || self.worker.busy() > 0
             || self.anim.is_some()
-            || self.import_pending > 0;
+            || self.import_pending > 0
+            || self.auto_busy > 0
+            || self.pending_auto.is_some();
         let Some(sm) = self.smoke.as_mut() else { return };
         if sm.started.elapsed() > Duration::from_secs(240) {
             sm.note(format!("FAIL: timed out at step {}", STEPS.get(sm.step).unwrap_or(&"end")));
@@ -345,6 +350,58 @@ impl App {
                     sm.note(format!("OCR text: {words}"));
                     if available && hits == 0 {
                         sm.note("ERROR: OCR found no CORRIDOR on the scanned sheet");
+                    }
+                }
+            }
+            "18-auto-area" => {
+                // Back to the sample set (its tab), sheet A-101, unit 101.
+                let set = self.smoke.as_ref().map(|s| s.pdf.clone());
+                if let Some(p) = set {
+                    self.open(p);
+                }
+                self.go_to_page(1);
+                if let Some(p) = self.takeoff_sheet() {
+                    self.takeoff.scales.insert(p, Scale::from_ratio("1/8\" = 1'-0\"", 96.0));
+                }
+                self.markup_mode = false;
+                self.show_qty = true;
+                self.set_tool(Tool::AutoArea);
+                // Unit 101: centre of the first bay (PDF points 388, 634).
+                self.auto_fill_at([388.0 * 4.0 / 3.0, (1728.0 - 634.0) * 4.0 / 3.0]);
+            }
+            "19-auto-count" => {
+                self.go_to_page(2);
+                if let Some(p) = self.takeoff_sheet() {
+                    self.takeoff.scales.insert(p, Scale::from_ratio("1/8\" = 1'-0\"", 96.0));
+                }
+                self.set_tool(Tool::AutoCount);
+                // One column square on S-201 (grid B-2).
+                self.auto_count_box([733.0, 1442.0, 779.0, 1488.0]);
+            }
+            "20-auto-results" => {
+                let units = self.takeoff.units;
+                let mut lines = Vec::new();
+                for m in self.takeoff.items.iter().filter(|m| m.kind == Kind::Count || (m.kind == Kind::Area && m.sheet == 1)) {
+                    lines.push(format!(
+                        "sheet {} {:?}: {} ({} points, {} cut-outs)",
+                        m.sheet + 1,
+                        m.kind,
+                        crate::takeoff::fmt_qty(m.qty(self.takeoff.scale_of(m)), units),
+                        m.points.len(),
+                        m.holes.len()
+                    ));
+                }
+                let status = self.status.clone().unwrap_or_default();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("status: {status}"));
+                    if !lines.iter().any(|l| l.contains("Area")) {
+                        sm.note("ERROR: auto area made no area");
+                    }
+                    if !lines.iter().any(|l| l.contains("Count: 24")) {
+                        sm.note("ERROR: auto count did not find the 24 columns");
+                    }
+                    for l in lines {
+                        sm.note(format!("auto: {l}"));
                     }
                 }
             }

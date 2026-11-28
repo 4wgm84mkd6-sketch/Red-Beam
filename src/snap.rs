@@ -18,6 +18,8 @@ pub struct SnapIndex {
     verts: HashMap<(i32, i32), Vec<[f32; 2]>>,
     segs: HashMap<(i32, i32), Vec<u32>>,
     seg_list: Vec<[[f32; 2]; 2]>,
+    /// Per indexed segment: drawn dashed (grid lines, hidden lines).
+    dashed: Vec<bool>,
     pub vertex_count: usize,
     /// Segments were skipped because the sheet was too dense.
     pub truncated: bool,
@@ -31,12 +33,19 @@ const MAX_CELLS_PER_SEG: usize = 4096;
 
 impl SnapIndex {
     /// `segments` in page DIPs. `cell` ~ a few times the snap tolerance.
+    #[cfg(test)]
     pub fn build(segments: &[[[f32; 2]; 2]], cell: f32) -> SnapIndex {
+        Self::build_flagged(segments, &[], cell)
+    }
+
+    /// Like `build`, with a dashed flag per segment (missing = solid).
+    pub fn build_flagged(segments: &[[[f32; 2]; 2]], dashed: &[bool], cell: f32) -> SnapIndex {
         let mut idx = SnapIndex {
             cell,
             verts: HashMap::new(),
             segs: HashMap::new(),
             seg_list: Vec::new(),
+            dashed: Vec::new(),
             vertex_count: 0,
             truncated: segments.len() > MAX_SEGMENTS,
         };
@@ -46,8 +55,8 @@ impl SnapIndex {
             }
         }
         if !idx.truncated {
-            for s in segments {
-                idx.add_segment(*s);
+            for (i, s) in segments.iter().enumerate() {
+                idx.add_segment(*s, dashed.get(i).copied().unwrap_or(false));
             }
         }
         idx
@@ -70,7 +79,7 @@ impl SnapIndex {
         }
     }
 
-    fn add_segment(&mut self, s: [[f32; 2]; 2]) {
+    fn add_segment(&mut self, s: [[f32; 2]; 2], dashed: bool) {
         let (a, b) = (s[0], s[1]);
         if !(a[0].is_finite() && a[1].is_finite() && b[0].is_finite() && b[1].is_finite()) {
             return;
@@ -80,6 +89,7 @@ impl SnapIndex {
         }
         let id = self.seg_list.len() as u32;
         self.seg_list.push(s);
+        self.dashed.push(dashed);
         // Walk the cells along the segment (sampled at half-cell steps).
         let len = ((b[0] - a[0]).hypot(b[1] - a[1]) / (self.cell * 0.5)).ceil() as usize;
         if len > MAX_CELLS_PER_SEG {
@@ -97,6 +107,32 @@ impl SnapIndex {
                 last = Some(k);
             }
         }
+    }
+
+    /// Every indexed segment (page DIPs).
+    pub fn segments(&self) -> &[[[f32; 2]; 2]] {
+        &self.seg_list
+    }
+
+    /// Segments drawn solid (walls, edges): what auto area fills up to.
+    pub fn solid_segments(&self) -> impl Iterator<Item = &[[f32; 2]; 2]> {
+        self.seg_list.iter().zip(&self.dashed).filter(|(_, d)| !**d).map(|(s, _)| s)
+    }
+
+    /// Indices of segments passing through the cells within `r` of `p`.
+    pub fn segments_near(&self, p: [f32; 2], r: f32) -> Vec<u32> {
+        let (k0, k1) = (self.key([p[0] - r, p[1] - r]), self.key([p[0] + r, p[1] + r]));
+        let mut out = Vec::new();
+        for x in k0.0..=k1.0 {
+            for y in k0.1..=k1.1 {
+                if let Some(v) = self.segs.get(&(x, y)) {
+                    out.extend_from_slice(v);
+                }
+            }
+        }
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     /// Nearest endpoint within `tol`, else nearest point on a line within
