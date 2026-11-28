@@ -264,6 +264,9 @@ const CMD_PRICE_CY: usize = 14_000;
 const CMD_PRICE_EA: usize = 15_000;
 const CMD_GROUP_INPUTS: usize = 17_000;
 const CMD_COLUMNS: usize = 941;
+const CMD_LINK_PICK: usize = 942;
+const CMD_LINK_UPDATE: usize = 943;
+const CMD_LINK_STOP: usize = 944;
 const CMD_SET_GROUP: usize = 1000;
 const CMD_SET_LAYER: usize = 2000;
 const CMD_ENDS: usize = 3000;
@@ -830,10 +833,23 @@ impl App {
                 v.push(item(CMD_NEW_LAYER, "New layer\u{2026}", false));
                 v
             }
-            MenuKind::Export => vec![
-                item(CMD_EXPORT_XLSX, "Excel workbook (.xlsx) \u{2014} summary, costs, by sheet, items\u{2026}", false),
-                item(CMD_EXPORT_CSV, "CSV (.csv)\u{2026}", false),
-            ],
+            MenuKind::Export => {
+                let mut v = vec![
+                    item(CMD_EXPORT_XLSX, "Excel workbook (.xlsx) \u{2014} summary, costs, by sheet, items\u{2026}", false),
+                    item(CMD_EXPORT_CSV, "CSV (.csv)\u{2026}", false),
+                    sep(),
+                ];
+                match &self.takeoff.excel_link {
+                    Some(p) => {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        v.push(item(CMD_LINK_UPDATE, format!("Update linked estimate: {name}\tCtrl+Shift+E"), false));
+                        v.push(item(CMD_LINK_PICK, "Link a different estimate workbook\u{2026}", false));
+                        v.push(item(CMD_LINK_STOP, "Stop linking", false));
+                    }
+                    None => v.push(item(CMD_LINK_PICK, "Link my estimate workbook (live quantities)\u{2026}", false)),
+                }
+                v
+            }
             MenuKind::Units => vec![
                 item(CMD_BASE, "Feet-inches (12'-6 1/4\") and SF", self.takeoff.units == Units::FeetInches),
                 item(CMD_BASE + 1, "Decimal feet (12.52') and SF", self.takeoff.units == Units::DecimalFeet),
@@ -1007,6 +1023,13 @@ impl App {
                 }
             }
             MenuKind::Group => self.group_menu(cmd),
+            MenuKind::Export if cmd == CMD_LINK_PICK => self.pending_link_pick = true,
+            MenuKind::Export if cmd == CMD_LINK_UPDATE => self.update_link(),
+            MenuKind::Export if cmd == CMD_LINK_STOP => {
+                self.takeoff.excel_link = None;
+                self.save_takeoff();
+                self.status = Some("No longer linked to an estimate workbook".into());
+            }
             MenuKind::Export => {
                 self.pending_export = match cmd {
                     CMD_EXPORT_XLSX => Some(ExportKind::Excel),
@@ -1949,6 +1972,7 @@ impl App {
         let ctrl_key = |c: u8| vk.0 == c as u16 && ctrl;
         match vk {
             _ if ctrl_key(b'Z') => self.undo_last(),
+            _ if ctrl_key(b'E') && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 => self.update_link(),
             _ if ctrl_key(b'C') && self.selected.is_some() => self.clip = self.selected_measure().cloned(),
             _ if ctrl_key(b'V') && self.clip.is_some() => self.paste(),
             _ if ctrl_key(b'D') && (self.selected.is_some() || self.selected_markup.is_some()) => self.duplicate_selected(),

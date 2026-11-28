@@ -199,6 +199,7 @@ dependencies = [
  "windows",
  "windows-future",
  "windows-numerics",
+ "zip",
 ]
 
 [[package]]

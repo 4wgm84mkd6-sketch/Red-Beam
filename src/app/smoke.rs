@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 23] = [
+const STEPS: [&str; 24] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -42,6 +42,7 @@ const STEPS: [&str; 23] = [
     "21-new-measures",
     "22-measure-results",
     "23-custom-columns",
+    "24-excel-link",
 ];
 
 pub struct Smoke {
@@ -486,6 +487,29 @@ impl App {
                     }
                 }
                 self.show_qty = true;
+            }
+            "24-excel-link" => {
+                // A small estimate template with a named cell and a formula,
+                // linked and updated the way a user would from Export.
+                let Some(out) = self.smoke.as_ref().map(|s| s.out.clone()) else { return };
+                let path = out.join("estimate.xlsx");
+                let made = (|| -> Result<(), rust_xlsxwriter::XlsxError> {
+                    let mut wb = rust_xlsxwriter::Workbook::new();
+                    let ws = wb.add_worksheet();
+                    ws.set_name("Estimate")?;
+                    ws.write_string(0, 0, "Area SF")?;
+                    ws.write_number(0, 1, 0.0)?;
+                    ws.write_formula(1, 1, rust_xlsxwriter::Formula::new("=B1*3.25"))?;
+                    wb.define_name("RB_General_SF", "=Estimate!$B$1")?;
+                    wb.save(&path)
+                })();
+                if let Err(e) = made {
+                    if let Some(sm) = self.smoke.as_mut() {
+                        sm.note(format!("ERROR: could not make the test workbook: {e}"));
+                    }
+                    return;
+                }
+                self.link_workbook(path);
             }
             _ => {}
         }

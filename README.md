@@ -198,7 +198,11 @@ The takeoff toolbar sits at the top-left of the drawing.
 12. **Export ▾:**
    * **Excel workbook:** a *Summary* tab with each group's quantities, unit prices (editable, highlighted yellow) and live cost formulas with totals; a *By sheet* tab; and an *Items* tab with every measurement, filterable.
    * **CSV:** the same data as plain text.
-13. **Units ▾:** feet-inches (default), decimal feet, or metric.
+13. **Live link to your estimate** (Bluebeam's Quantity Link): **Export ▾ → Link my estimate workbook**, then pick your own `.xlsx` template. Red-Beam updates it in place, and everything else in the workbook stays as it was.
+    * A sheet named **Red-Beam** holds the current quantities table: one row per group with length, area, perimeter, wall area, volume, count, cost and your custom columns, plus a TOTAL row. Point your template's formulas at it.
+    * Any cell you've named `RB_<Group>_<LF|SF|PERIM|WALL|CY|EA|COST|column>` (Excel: Formulas → Define Name), e.g. `RB_Drywall_SF`, `RB_Doors_EA` or `RB_Total_COST`, gets that value directly. Spaces and symbols in names become `_`.
+    * **Export ▾ → Update linked estimate** (`Ctrl+Shift+E`) pushes the latest numbers. Excel (and LibreOffice) recalculate your formulas when the file is opened. Close the workbook in Excel before updating.
+14. **Units ▾:** feet-inches (default), decimal feet, or metric.
 
 Takeoffs save automatically to `<drawing name>.redbeam.json` next to the PDF. If that folder is read-only, they go to `%LOCALAPPDATA%\Red-Beam\takeoffs`. **The PDF itself is never modified.** Quantities are computed from each sheet's current scale, so correcting a calibration updates every measurement on that sheet.
 
@@ -323,6 +327,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/symbols.rs` | Auto count: find every copy of a boxed symbol in the vector line work, with rotations (unit-tested) |
 | `src/app/auto.rs` | Auto area / auto count tools |
 | `src/formula.rs` | Custom column formulas: parse, evaluate, translate to Excel (unit-tested) |
+| `src/xlsxlink.rs` | Live estimate link: updates an existing .xlsx in place (Red-Beam sheet, RB_ named cells) (unit-tested) |
+| `src/app/link.rs` | Export menu link, quantities table and named values |
 | `src/app/tabs.rs` | Document tabs (park and restore per-document state), tab strip |
 | `src/app/find.rs` | Find / Go to sheet UI, highlighted hits, clickable sheet links |
 | `src/snap.rs` | Snap index over a sheet's line work: nearest corner, else nearest point on a line (unit-tested) |

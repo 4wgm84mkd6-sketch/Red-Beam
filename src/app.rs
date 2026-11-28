@@ -22,6 +22,7 @@ mod extras;
 mod find;
 mod format;
 mod importer;
+mod link;
 mod markups;
 mod panel;
 mod session;
@@ -368,6 +369,8 @@ pub struct App {
     pw_retry: Option<PathBuf>,
     /// Settings > Install was clicked (handled outside the App borrow).
     pub pending_install: bool,
+    /// Export > Link a workbook was clicked (file dialog).
+    pub pending_link_pick: bool,
     mdraft: Option<markups::MDraft>,
     /// Where a stamp goes once picked from the menu.
     stamp_at: Option<[f32; 2]>,
@@ -740,6 +743,7 @@ impl App {
             arc_mid: None,
             pw_retry: None,
             pending_install: false,
+            pending_link_pick: false,
             mdraft: None,
             stamp_at: None,
             bg_tx,

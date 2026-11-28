@@ -249,6 +249,9 @@ pub struct Takeoff {
     /// show twice).
     #[serde(default)]
     pub hide_pdf_annots: bool,
+    /// Estimate workbook kept up to date with these quantities.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub excel_link: Option<std::path::PathBuf>,
     /// Custom quantity columns (formulas per group).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub columns: Vec<Column>,

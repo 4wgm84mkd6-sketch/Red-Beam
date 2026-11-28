@@ -23,6 +23,7 @@ mod symbols;
 mod takeoff;
 mod update;
 mod xlsx;
+mod xlsxlink;
 mod view;
 mod worker;
 
@@ -54,6 +55,22 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 fn error_box(hwnd: HWND, text: &str) {
     unsafe {
         MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Red-Beam"), MB_OK | MB_ICONERROR);
+    }
+}
+
+/// Pick an Excel workbook to link.
+fn open_xlsx_dialog(hwnd: HWND) -> Option<PathBuf> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let filters = [COMDLG_FILTERSPEC { pszName: w!("Excel workbooks"), pszSpec: w!("*.xlsx;*.xlsm") }];
+        dlg.SetFileTypes(&filters).ok()?;
+        dlg.SetTitle(w!("Link an estimate workbook")).ok()?;
+        dlg.Show(Some(hwnd)).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
     }
 }
 
@@ -371,6 +388,12 @@ fn after(hwnd: HWND) {
         unsafe {
             MessageBoxW(Some(hwnd), &HSTRING::from(i), w!("Red-Beam"), MB_OK | MB_ICONINFORMATION);
         }
+    }
+    if with_app(|a| std::mem::take(&mut a.pending_link_pick)).unwrap_or(false) {
+        if let Some(p) = open_xlsx_dialog(hwnd) {
+            with_app(|a| a.link_workbook(p));
+        }
+        repaint(hwnd);
     }
     if with_app(|a| std::mem::take(&mut a.pending_install)).unwrap_or(false) {
         do_install(hwnd);
