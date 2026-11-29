@@ -1167,9 +1167,9 @@ pub fn assemble(parts: &[(PathBuf, Vec<u32>)], rotate: &[(u32, i32)], dst: &Path
 /// Print `pages` (0-based) of the PDF `data` to printer DC `hdc`: each
 /// sheet fitted to the printable area and rotated to match the paper.
 /// Returns the number of pages printed.
-pub fn print_pdf(data: &[u8], pages: &[u32], hdc: isize, job_name: &str) -> Result<usize, String> {
+pub fn print_pdf(data: &[u8], pages: &[u32], hdc: isize, job_name: &str, actual_size: bool) -> Result<usize, String> {
     use windows::core::HSTRING;
-    use windows::Win32::Graphics::Gdi::{GetDeviceCaps, HDC, HORZRES, VERTRES};
+    use windows::Win32::Graphics::Gdi::{GetDeviceCaps, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, VERTRES};
     use windows::Win32::Storage::Xps::{EndDoc, EndPage, StartDocW, StartPage, DOCINFOW};
     let lib = lib()?;
     let dc = HDC(hdc as *mut c_void);
@@ -1197,8 +1197,14 @@ pub fn print_pdf(data: &[u8], pages: &[u32], hdc: isize, job_name: &str) -> Resu
             // Rotate a landscape sheet onto portrait paper (and vice versa).
             let rotate = ((sz.width > sz.height) != (pw > ph)) as c_int;
             let (w, h) = if rotate == 1 { (sz.height, sz.width) } else { (sz.width, sz.height) };
-            let k = (pw as f32 / w).min(ph as f32 / h);
-            let (sx, sy) = ((w * k) as c_int, (h * k) as c_int);
+            // Fit to the paper, or 1:1 (true scale): printer dots per point.
+            let (kx, ky) = if actual_size {
+                (GetDeviceCaps(Some(dc), LOGPIXELSX) as f32 / 72.0, GetDeviceCaps(Some(dc), LOGPIXELSY) as f32 / 72.0)
+            } else {
+                let k = (pw as f32 / w).min(ph as f32 / h);
+                (k, k)
+            };
+            let (sx, sy) = ((w * kx) as c_int, (h * ky) as c_int);
             StartPage(dc);
             (lib.render_page_dc)(dc.0, p, (pw - sx) / 2, (ph - sy) / 2, sx, sy, rotate, FPDF_ANNOT | 0x800);
             EndPage(dc);

@@ -58,6 +58,32 @@ fn error_box(hwnd: HWND, text: &str) {
     }
 }
 
+/// Open or save a presets file (.json).
+fn json_dialog(hwnd: HWND, save: bool, default_name: &str) -> Option<PathBuf> {
+    unsafe {
+        let filters = [COMDLG_FILTERSPEC { pszName: w!("Red-Beam presets"), pszSpec: w!("*.json") }];
+        let item = if save {
+            let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            dlg.SetFileTypes(&filters).ok()?;
+            dlg.SetDefaultExtension(w!("json")).ok()?;
+            dlg.SetFileName(&HSTRING::from(default_name)).ok()?;
+            dlg.SetTitle(w!("Export presets")).ok()?;
+            dlg.Show(Some(hwnd)).ok()?;
+            dlg.GetResult().ok()?
+        } else {
+            let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            dlg.SetFileTypes(&filters).ok()?;
+            dlg.SetTitle(w!("Import presets")).ok()?;
+            dlg.Show(Some(hwnd)).ok()?;
+            dlg.GetResult().ok()?
+        };
+        let p = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
+    }
+}
+
 /// Pick an Excel workbook to link.
 fn open_xlsx_dialog(hwnd: HWND) -> Option<PathBuf> {
     unsafe {
@@ -389,6 +415,16 @@ fn after(hwnd: HWND) {
         unsafe {
             MessageBoxW(Some(hwnd), &HSTRING::from(i), w!("Red-Beam"), MB_OK | MB_ICONINFORMATION);
         }
+    }
+    if let Some(import) = with_app(|a| a.pending_preset_file.take()).flatten() {
+        if import {
+            if let Some(p) = json_dialog(hwnd, false, "") {
+                with_app(|a| a.import_presets(p));
+            }
+        } else if let Some(p) = json_dialog(hwnd, true, "Red-Beam presets.json") {
+            with_app(|a| a.export_presets(p));
+        }
+        repaint(hwnd);
     }
     if with_app(|a| std::mem::take(&mut a.pending_link_pick)).unwrap_or(false) {
         if let Some(p) = open_xlsx_dialog(hwnd) {

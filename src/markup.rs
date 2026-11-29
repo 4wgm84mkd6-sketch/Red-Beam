@@ -21,9 +21,20 @@ pub enum MKind {
     Highlight,
     Pen,
     Stamp,
-    /// Closed outline (imported from other apps).
+    /// Closed outline.
     Polygon,
+    /// Open line through several points.
+    Polyline,
+    /// Measured line with end ticks; `text` holds the measured length.
+    Dimension,
+    /// A symbol from the library in a box; `text` is "Name" or "Name|label".
+    Symbol,
+    /// A legend box listing the sheet's markups (drawn by the app).
+    Legend,
 }
+
+/// The symbol library.
+pub const SYMBOLS: [&str; 6] = ["Revision", "Check", "Cross", "North", "Question", "Hold"];
 
 impl MKind {
     pub fn name(self) -> &'static str {
@@ -39,11 +50,15 @@ impl MKind {
             MKind::Pen => "Pen",
             MKind::Stamp => "Stamp",
             MKind::Polygon => "Polygon",
+            MKind::Polyline => "Polyline",
+            MKind::Dimension => "Dimension",
+            MKind::Symbol => "Symbol",
+            MKind::Legend => "Legend",
         }
     }
     /// Defined by two corner points (drag to create).
     pub fn is_box(self) -> bool {
-        matches!(self, MKind::Cloud | MKind::Text | MKind::Rect | MKind::Ellipse | MKind::Highlight | MKind::Stamp)
+        matches!(self, MKind::Cloud | MKind::Text | MKind::Rect | MKind::Ellipse | MKind::Highlight | MKind::Stamp | MKind::Symbol | MKind::Legend)
     }
     pub fn has_text(self) -> bool {
         matches!(self, MKind::Text | MKind::Callout | MKind::Stamp)
@@ -135,6 +150,9 @@ pub struct Markup {
     /// Comment thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replies: Vec<Reply>,
+    /// Hyperlink: a web address, a file, or a sheet number of the set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 /// A reply in a markup's comment thread.
@@ -333,6 +351,11 @@ impl Markup {
                 vec![Prim::Path { rings: vec![ring], closed: true, stroke, fill: None }]
             }
             MKind::Polygon => vec![Prim::Path { rings: vec![self.points.clone()], closed: true, stroke, fill: None }],
+            MKind::Polyline => vec![Prim::Path { rings: vec![self.points.clone()], closed: false, stroke, fill: None }],
+            MKind::Dimension => self.dimension_prims(),
+            MKind::Symbol => self.symbol_prims(),
+            // Drawn by the app (it needs the sheet's markups); a frame here.
+            MKind::Legend => vec![Prim::Path { rings: vec![rect_ring(self.bounds())], closed: true, stroke: Some((self.color, self.width * 0.5)), fill: Some((0xffffff, 0.9)) }],
             MKind::Line | MKind::Pen => vec![Prim::Path { rings: vec![self.points.clone()], closed: false, stroke, fill: None }],
             MKind::Arrow => {
                 let n = self.points.len();
@@ -389,6 +412,90 @@ impl Markup {
         }
     }
 
+    /// A dimension: the line, slanted ticks at both ends, and the measured
+    /// length above the middle.
+    fn dimension_prims(&self) -> Vec<Prim> {
+        let (Some(a), Some(b)) = (self.points.first().copied(), self.points.get(1).copied()) else { return Vec::new() };
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy).max(1e-3);
+        let (ux, uy) = (dx / len, dy / len);
+        let t = (self.width * 3.0).max(6.0);
+        // 45-degree architectural ticks.
+        let tick = |p: [f32; 2]| vec![[p[0] - (ux - uy) * t, p[1] - (uy + ux) * t], [p[0] + (ux - uy) * t, p[1] + (uy + ux) * t]];
+        let stroke = Some((self.color, self.width));
+        let mut v = vec![
+            Prim::Path { rings: vec![vec![a, b]], closed: false, stroke, fill: None },
+            Prim::Path { rings: vec![tick(a)], closed: false, stroke, fill: None },
+            Prim::Path { rings: vec![tick(b)], closed: false, stroke, fill: None },
+        ];
+        if !self.text.is_empty() {
+            let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            let w = self.text.chars().count() as f32 * self.font * 0.62 + self.font;
+            let off = self.font * 0.9;
+            v.push(Prim::Text {
+                rect: [mid[0] - w / 2.0, mid[1] - off - self.font * 0.7, mid[0] + w / 2.0, mid[1] - off + self.font * 0.7],
+                text: self.text.clone(),
+                size: self.font,
+                color: self.text_rgb(),
+                bold: self.bold,
+                italic: self.italic,
+                center: true,
+            });
+        }
+        v
+    }
+
+    /// The symbol named in `text`, drawn in the markup's box.
+    fn symbol_prims(&self) -> Vec<Prim> {
+        let b = self.bounds();
+        let (name, label) = self.text.split_once('|').map(|(n, l)| (n, l.to_string())).unwrap_or((self.text.as_str(), String::new()));
+        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
+        let r = ((b[2] - b[0]).min(b[3] - b[1]) / 2.0).max(4.0);
+        let stroke = Some((self.color, self.width.max(1.0)));
+        let circle = |rr: f32| -> Vec<[f32; 2]> {
+            (0..48)
+                .map(|i| {
+                    let a = i as f32 / 48.0 * std::f32::consts::TAU;
+                    [cx + rr * a.cos(), cy + rr * a.sin()]
+                })
+                .collect()
+        };
+        let text = |t: &str, size: f32, y: f32| Prim::Text {
+            rect: [cx - r, y - size * 0.62, cx + r, y + size * 0.62],
+            text: t.to_string(),
+            size,
+            color: self.color,
+            bold: true,
+            italic: false,
+            center: true,
+        };
+        match name {
+            "Revision" => {
+                let tri = vec![[cx, cy - r], [cx + r * 0.95, cy + r * 0.75], [cx - r * 0.95, cy + r * 0.75]];
+                let mut v = vec![Prim::Path { rings: vec![tri], closed: true, stroke, fill: Some((0xffffff, 0.85)) }];
+                if !label.is_empty() {
+                    v.push(text(&label, r * 0.8, cy + r * 0.25));
+                }
+                v
+            }
+            "Check" => vec![Prim::Path { rings: vec![vec![[cx - r * 0.8, cy], [cx - r * 0.25, cy + r * 0.6], [cx + r * 0.85, cy - r * 0.7]]], closed: false, stroke: Some((self.color, (r * 0.18).max(1.5))), fill: None }],
+            "Cross" => vec![
+                Prim::Path { rings: vec![vec![[cx - r * 0.7, cy - r * 0.7], [cx + r * 0.7, cy + r * 0.7]]], closed: false, stroke: Some((self.color, (r * 0.18).max(1.5))), fill: None },
+                Prim::Path { rings: vec![vec![[cx - r * 0.7, cy + r * 0.7], [cx + r * 0.7, cy - r * 0.7]]], closed: false, stroke: Some((self.color, (r * 0.18).max(1.5))), fill: None },
+            ],
+            "North" => vec![
+                Prim::Path { rings: vec![circle(r * 0.95)], closed: true, stroke, fill: None },
+                Prim::Path { rings: vec![vec![[cx, cy - r * 0.9], [cx + r * 0.35, cy + r * 0.5], [cx, cy + r * 0.25], [cx - r * 0.35, cy + r * 0.5]]], closed: true, stroke: None, fill: Some((self.color, 1.0)) },
+                text("N", r * 0.45, cy - r * 1.25),
+            ],
+            "Question" => vec![Prim::Path { rings: vec![circle(r * 0.95)], closed: true, stroke, fill: Some((0xffffff, 0.85)) }, text("?", r * 1.2, cy)],
+            _ => {
+                // "Hold": a rounded tag with HOLD.
+                vec![Prim::Path { rings: vec![rect_ring(b)], closed: true, stroke, fill: Some((0xffffff, 0.85)) }, text(if label.is_empty() { "HOLD" } else { &label }, r * 0.7, cy)]
+            }
+        }
+    }
+
     /// Is `p` on this markup (page DIPs, tolerance `tol`)?
     pub fn hits(&self, p: [f32; 2], tol: f32) -> bool {
         let near = |pts: &[[f32; 2]], closed: bool| {
@@ -401,6 +508,7 @@ impl Markup {
             MKind::Line | MKind::Arrow | MKind::Pen => near(&self.points, false),
             MKind::CloudPoly => crate::takeoff::point_in_polygon(p, &self.points) || near(&self.points, true),
             MKind::Polygon => near(&self.points, true),
+            MKind::Polyline | MKind::Dimension => near(&self.points, false),
             MKind::Callout => self.points.len() >= 3 && (inside(self.callout_box()) || near(&[self.points[0], self.callout_anchor()], false)),
             _ => inside(self.bounds()),
         }
@@ -515,6 +623,7 @@ mod tests {
             source: None,
             checked: false,
             replies: Vec::new(),
+            link: None,
         }
     }
 

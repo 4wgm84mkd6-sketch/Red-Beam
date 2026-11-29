@@ -23,6 +23,7 @@ mod find;
 mod format;
 mod importer;
 mod link;
+mod markup_extras;
 mod markuplist;
 mod markups;
 mod panel;
@@ -374,6 +375,12 @@ pub struct App {
     pub pending_link_pick: bool,
     /// What the Markups list shows.
     markup_filter: markuplist::MarkupFilter,
+    /// Snapshot area (screen) to copy on the next frame.
+    pending_snapshot: Option<RectF>,
+    /// The next print is at actual size (true scale).
+    print_actual: bool,
+    /// Presets file dialog wanted: Some(true) import, Some(false) export.
+    pub pending_preset_file: Option<bool>,
     mdraft: Option<markups::MDraft>,
     /// Where a stamp goes once picked from the menu.
     stamp_at: Option<[f32; 2]>,
@@ -555,6 +562,52 @@ fn make_tint(ctx: &ID2D1DeviceContext, tint: Tint) -> Result<ID2D1Effect> {
         let e = ctx.CreateEffect(&CLSID_D2D1ColorMatrix)?;
         e.SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32, D2D1_PROPERTY_TYPE_MATRIX_5X4, &bytes)?;
         Ok(e)
+    }
+}
+
+/// Put an RGBA picture on the Windows clipboard (as a DIB).
+pub(crate) fn copy_image_to_clipboard(hwnd: HWND, w: u32, h: u32, rgba: &[u8]) -> std::result::Result<(), String> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Graphics::Gdi::{BITMAPINFOHEADER, BI_RGB};
+    use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
+    use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+    use windows::Win32::System::Ole::CF_DIB;
+    let header = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w as i32,
+        biHeight: h as i32, // bottom-up
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB.0,
+        biSizeImage: w * h * 4,
+        ..Default::default()
+    };
+    let hsize = std::mem::size_of::<BITMAPINFOHEADER>();
+    let total = hsize + (w * h * 4) as usize;
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, total).map_err(|e| e.message().to_string())?;
+        let p = GlobalLock(mem) as *mut u8;
+        if p.is_null() {
+            return Err("out of memory".into());
+        }
+        std::ptr::copy_nonoverlapping(&header as *const _ as *const u8, p, hsize);
+        let px = p.add(hsize);
+        for y in 0..h as usize {
+            let src = &rgba[(h as usize - 1 - y) * w as usize * 4..][..w as usize * 4];
+            for x in 0..w as usize {
+                let o = (y * w as usize + x) * 4;
+                *px.add(o) = src[x * 4 + 2];
+                *px.add(o + 1) = src[x * 4 + 1];
+                *px.add(o + 2) = src[x * 4];
+                *px.add(o + 3) = 255;
+            }
+        }
+        let _ = GlobalUnlock(mem);
+        OpenClipboard(Some(hwnd)).map_err(|e| e.message().to_string())?;
+        let _ = EmptyClipboard();
+        let r = SetClipboardData(CF_DIB.0 as u32, Some(HANDLE(mem.0)));
+        let _ = CloseClipboard();
+        r.map(|_| ()).map_err(|e| e.message().to_string())
     }
 }
 
@@ -748,6 +801,9 @@ impl App {
             pending_install: false,
             pending_link_pick: false,
             markup_filter: Default::default(),
+            pending_snapshot: None,
+            print_actual: false,
+            pending_preset_file: None,
             mdraft: None,
             stamp_at: None,
             bg_tx,
@@ -2219,6 +2275,7 @@ impl App {
             self.paint_ms = t0.elapsed().as_secs_f32() * 1000.0;
             if r.is_ok() {
                 self.smoke_capture();
+                self.take_snapshot();
             }
             let r = r.and_then(|_| self.gfx.present());
             self.frames.push_back(Instant::now());

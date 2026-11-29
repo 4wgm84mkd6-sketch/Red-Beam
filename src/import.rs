@@ -493,6 +493,7 @@ fn markup_from(r: &RawAnnot, now: u64) -> Option<Markup> {
         source: None,
         checked: false,
         replies: Vec::new(),
+        link: None,
     })
 }
 

@@ -43,10 +43,23 @@ const CMD_SAVE_ALL: usize = 25_004;
 const CMD_SAVE_FLAT: usize = 25_005;
 const CMD_PRINT: usize = 25_006;
 const CMD_IMPORT: usize = 25_007;
+const CMD_PRINT_ACTUAL: usize = 25_009;
 const CMD_TOGGLE_ANNOTS: usize = 25_008;
 
 use super::format::WIDTHS;
 const FONTS: [(&str, f32); 5] = [("Small (10)", 10.0), ("Medium (14)", 14.0), ("Large (20)", 20.0), ("X-Large (28)", 28.0), ("Huge (40)", 40.0)];
+
+/// The markup More button shows the tool in use from its menu.
+fn markup_more_label(tool: Tool) -> String {
+    match tool {
+        Tool::Markup(MKind::Polygon) => "Polygon \u{25BE}".into(),
+        Tool::Markup(MKind::Polyline) => "Polyline \u{25BE}".into(),
+        Tool::Markup(MKind::Dimension) => "Dimension \u{25BE}".into(),
+        Tool::Markup(MKind::Legend) => "Legend \u{25BE}".into(),
+        Tool::Snapshot => "Snapshot \u{25BE}".into(),
+        _ => "More \u{25BE}".into(),
+    }
+}
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -74,7 +87,9 @@ impl App {
             (TBtn::MTool(MKind::Ellipse), "Ellipse".into(), 62.0, 4.0),
             (TBtn::MTool(MKind::Highlight), "Highlight".into(), 76.0, 4.0),
             (TBtn::MTool(MKind::Pen), "Pen".into(), 46.0, 4.0),
-            (TBtn::Stamp, "Stamp \u{25BE}".into(), 70.0, 8.0),
+            (TBtn::Stamp, "Stamp \u{25BE}".into(), 70.0, 4.0),
+            (TBtn::Symbol, "Symbol \u{25BE}".into(), 76.0, 4.0),
+            (TBtn::MarkupMore, markup_more_label(self.tool), 96.0, 8.0),
             (TBtn::MColor, "Color \u{25BE}".into(), 82.0, 4.0),
             (TBtn::MWidth, format!("{width} \u{25BE}"), 80.0, 4.0),
             (TBtn::MFont, format!("{:.0}pt \u{25BE}", self.settings.markup_font * 0.75), 66.0, 8.0),
@@ -143,6 +158,7 @@ impl App {
             source: None,
             checked: false,
             replies: Vec::new(),
+            link: None,
         });
         self.undo.push(Undo::MarkupAdded(id));
         self.set_sel_markup(Some(id));
@@ -200,8 +216,12 @@ impl App {
                 self.stamp_at = Some(p);
                 self.pending_menu = Some(MenuKind::Stamp);
             }
-            MKind::CloudPoly => {
+            MKind::CloudPoly | MKind::Polygon | MKind::Polyline => {
                 self.pending_pts.push(p);
+            }
+            MKind::Symbol => {
+                self.stamp_at = Some(p);
+                self.pending_menu = Some(MenuKind::Symbol);
             }
             _ => {
                 // Second click of a click-click arrow / line / callout.
@@ -258,6 +278,10 @@ impl App {
             self.status = Some("Drag a box around the detail".into());
             return true;
         }
+        if self.tool == Tool::Snapshot && !dragged {
+            self.status = Some("Drag a box around what to copy".into());
+            return true;
+        }
         if self.tool == Tool::AutoCount && !dragged {
             self.status = Some("Drag a box around one whole symbol".into());
             return true;
@@ -273,13 +297,17 @@ impl App {
                     self.status = Some("Cloud: click around the area, then Enter or double-click".into());
                 }
                 // Click-click placement.
-                MKind::Arrow | MKind::Line | MKind::Callout => {
+                MKind::Arrow | MKind::Line | MKind::Callout | MKind::Dimension => {
                     d.second = true;
                     self.mdraft = Some(d);
                 }
                 // A click with box tools: a default-size box.
-                MKind::Text | MKind::Rect | MKind::Ellipse | MKind::Highlight => {
-                    let (w, h) = (180.0, if d.kind == MKind::Text { 60.0 } else { 100.0 });
+                MKind::Text | MKind::Rect | MKind::Ellipse | MKind::Highlight | MKind::Legend if self.tool != Tool::Snapshot => {
+                    let (w, h) = match d.kind {
+                        MKind::Text => (180.0, 60.0),
+                        MKind::Legend => (220.0, 160.0),
+                        _ => (180.0, 100.0),
+                    };
                     d.cur = [d.start[0] + w, d.start[1] + h];
                     self.commit_draft(d);
                 }
@@ -301,6 +329,10 @@ impl App {
             self.auto_count_box([boxed[0][0], boxed[0][1], boxed[1][0], boxed[1][1]]);
             return;
         }
+        if self.tool == Tool::Snapshot {
+            self.snapshot_box([boxed[0][0], boxed[0][1], boxed[1][0], boxed[1][1]]);
+            return;
+        }
         match d.kind {
             MKind::Cloud | MKind::Rect | MKind::Ellipse | MKind::Highlight => {
                 self.add_markup(d.kind, boxed, String::new());
@@ -312,6 +344,13 @@ impl App {
             }
             MKind::Arrow | MKind::Line => {
                 self.add_markup(d.kind, vec![a, b], String::new());
+            }
+            MKind::Dimension => {
+                let text = self.dimension_text(a, b);
+                self.add_markup(MKind::Dimension, vec![a, b], text);
+            }
+            MKind::Legend => {
+                self.add_markup(MKind::Legend, boxed, String::new());
             }
             MKind::Callout => {
                 // Tip at the press point, text box where the drag ended.
@@ -326,19 +365,36 @@ impl App {
                     self.add_markup(MKind::Pen, d.pts, String::new());
                 }
             }
-            MKind::CloudPoly | MKind::Stamp | MKind::Polygon => {}
+            MKind::CloudPoly | MKind::Stamp | MKind::Polygon | MKind::Polyline | MKind::Symbol => {}
         }
     }
 
-    /// Enter / double-click / right-click finishes an irregular cloud.
+    /// Measured length between two points, for a dimension markup.
+    pub(super) fn dimension_text(&self, a: [f32; 2], b: [f32; 2]) -> String {
+        let sheet = self.takeoff_sheet().unwrap_or(0);
+        match self.takeoff.scale_at(sheet, a) {
+            Some(sc) => takeoff::fmt_len(takeoff::dist(a, b) * sc.real_in_per_dip, self.takeoff.units),
+            None => "(set the scale)".into(),
+        }
+    }
+
+    /// Enter / double-click / right-click finishes an irregular cloud, a
+    /// polygon or a polyline.
     pub(super) fn finish_cloud_poly(&mut self) {
         let mut pts = std::mem::take(&mut self.pending_pts);
         pts.dedup_by(|a, b| takeoff::dist(*a, *b) < 0.01);
-        if pts.len() >= 3 {
-            self.add_markup(MKind::CloudPoly, pts, String::new());
+        let kind = match self.tool {
+            Tool::Markup(k @ (MKind::Polygon | MKind::Polyline)) => k,
+            _ => MKind::CloudPoly,
+        };
+        let need = if kind == MKind::Polyline { 2 } else { 3 };
+        if pts.len() >= need {
+            self.add_markup(kind, pts, String::new());
         }
         self.status = None;
-        self.tool = Tool::Markup(MKind::Cloud);
+        if kind == MKind::CloudPoly {
+            self.tool = Tool::Markup(MKind::Cloud);
+        }
         self.invalidate();
     }
 
@@ -369,6 +425,10 @@ impl App {
 
     /// Select tool press: start moving/resizing a markup. True if consumed.
     pub(super) fn markup_select_down(&mut self, x: f32, y: f32, start: [f32; 2]) -> bool {
+        if let Some(id) = self.link_badge_at(x, y) {
+            self.follow_link(id);
+            return true;
+        }
         if let (Some(index), Some(m)) = (self.markup_handle_at(x, y), self.selected_markup.and_then(|id| self.markup(id)).cloned()) {
             self.edit = Some(EditDrag::MarkupHandle { orig: m, index, moved: false });
             return true;
@@ -445,7 +505,8 @@ impl App {
                 item(CMD_SAVE_ALL, "Save a copy with markups and takeoffs\u{2026}", false),
                 item(CMD_SAVE_FLAT, "Save a flattened copy (burned in, for issuing)\u{2026}", false),
                 sep(),
-                item(CMD_PRINT, "Print\u{2026}\tCtrl+P", false),
+                item(CMD_PRINT, "Print, fitted to the paper\u{2026}\tCtrl+P", false),
+                item(CMD_PRINT_ACTUAL, "Print at actual size (true scale, for plotters)\u{2026}", false),
                 sep(),
                 item(CMD_IMPORT, "Import markups from this PDF (Bluebeam, Acrobat\u{2026})", false),
                 item(CMD_TOGGLE_ANNOTS, "Show the PDF's original markups", !self.takeoff.hide_pdf_annots),
@@ -460,6 +521,10 @@ impl App {
                 if m.kind.has_text() {
                     v.push(submenu("Font size", fonts(CMD_FONT, m.font)));
                     v.push(item(CMD_EDIT_TEXT, "Edit text\u{2026}\tdouble-click", false));
+                }
+                v.push(item(super::markup_extras::CMD_LINK_SET, if m.link.is_some() { "Edit link\u{2026}" } else { "Add a link (web, file or sheet)\u{2026}" }, false));
+                if m.link.is_some() {
+                    v.push(item(super::markup_extras::CMD_LINK_OPEN, "Open link", false));
                 }
                 v.push(super::App::reply_menu_item());
                 v.push(sep());
@@ -502,7 +567,14 @@ impl App {
                 CMD_SAVE_MARKUPS => self.pending_pdf_save = Some((false, false)),
                 CMD_SAVE_ALL => self.pending_pdf_save = Some((true, false)),
                 CMD_SAVE_FLAT => self.pending_pdf_save = Some((true, true)),
-                CMD_PRINT => self.pending_print = true,
+                CMD_PRINT => {
+                    self.print_actual = false;
+                    self.pending_print = true;
+                }
+                CMD_PRINT_ACTUAL => {
+                    self.print_actual = true;
+                    self.pending_print = true;
+                }
                 CMD_IMPORT => self.start_import_scan(false),
                 CMD_TOGGLE_ANNOTS => self.toggle_pdf_annots(),
                 _ => {}
@@ -511,6 +583,8 @@ impl App {
                 let Some(before) = self.markup(id).cloned() else { return true };
                 match cmd {
                     c if Self::is_reply_cmd(c) => self.ask_reply(id),
+                    super::markup_extras::CMD_LINK_SET => self.ask_link(id),
+                    super::markup_extras::CMD_LINK_OPEN => self.follow_link(id),
                     CMD_EDIT_TEXT => self.ask_markup_text(id),
                     CMD_M_DUPLICATE => {
                         self.set_sel_markup(Some(id));
@@ -608,7 +682,11 @@ impl App {
         }
         let s = self.s();
         for m in self.sheet_markups() {
-            self.paint_prims(&m.prims());
+            self.paint_prims(&self.markup_prims(m));
+            if let Some(r) = self.link_badge(m) {
+                self.fill(&r, 0x1e88e5, 0.95);
+                self.text("\u{2197}", &self.fonts.ui_center, &r, 0xffffff);
+            }
             if m.status != Status::None {
                 // Small status flag at the top-left corner.
                 let b = m.bounds();
@@ -672,23 +750,30 @@ impl App {
             source: None,
             checked: false,
             replies: Vec::new(),
+            link: None,
         };
         if let Some(d) = &self.mdraft {
             let (a, b) = (d.start, d.cur);
             let boxed = vec![[a[0].min(b[0]), a[1].min(b[1])], [a[0].max(b[0]), a[1].max(b[1])]];
             let m = match d.kind {
                 MKind::Pen => preview(MKind::Pen, d.pts.clone()),
-                MKind::Arrow | MKind::Line => preview(d.kind, vec![a, b]),
+                MKind::Arrow | MKind::Line | MKind::Dimension => {
+                    let mut m = preview(d.kind, vec![a, b]);
+                    if d.kind == MKind::Dimension {
+                        m.text = self.dimension_text(a, b);
+                    }
+                    m
+                }
                 MKind::Callout => preview(MKind::Arrow, vec![b, a]),
                 k => preview(k, boxed),
             };
             self.paint_prims(&m.prims());
         }
-        if self.tool == Tool::Markup(MKind::CloudPoly) && !self.pending_pts.is_empty() {
+        if let (Tool::Markup(k @ (MKind::CloudPoly | MKind::Polygon | MKind::Polyline)), false) = (self.tool, self.pending_pts.is_empty()) {
             let mut pts = self.pending_pts.clone();
             pts.push(self.place_pt(self.mouse.0 as f32, self.mouse.1 as f32));
-            if pts.len() >= 3 {
-                self.paint_prims(&preview(MKind::CloudPoly, pts).prims());
+            if pts.len() >= 3 || (k == MKind::Polyline && pts.len() >= 2) {
+                self.paint_prims(&preview(k, pts).prims());
             } else {
                 let (a, b) = (self.to_screen(pts[0]), self.to_screen(pts[1]));
                 self.line(a, b, self.settings.markup_color, 2.0 * s);
@@ -759,7 +844,7 @@ impl App {
                 contents: if m.status == Status::None { m.text.clone() } else { format!("{} [{}]", m.text, m.status.name()) },
                 author: m.author.clone(),
                 name: format!("redbeam-markup-{}", m.id),
-                prims: m.prims(),
+                prims: self.markup_prims(m),
                 data: serde_json::to_string(m).ok(),
             })
             .collect();
@@ -831,13 +916,14 @@ impl App {
         let src = doc.path.clone();
         let specs = self.export_specs(true);
         let drop = self.takeoff.hide_pdf_annots;
+        let actual = std::mem::take(&mut self.print_actual);
         let job = doc.name.clone();
         self.status = Some(format!("Printing {} sheet(s)\u{2026}", pages.len()));
         self.run_bg(move || {
             let result = (|| {
                 let data = std::fs::read(&src).map_err(|e| e.to_string())?;
                 let data = if specs.is_empty() && !drop { data } else { crate::pdfium::build_pdf(&data, &specs, true, drop)?.0 };
-                crate::pdfium::print_pdf(&data, &pages, hdc, &job)
+                crate::pdfium::print_pdf(&data, &pages, hdc, &job, actual)
             })();
             unsafe {
                 let _ = windows::Win32::Graphics::Gdi::DeleteDC(windows::Win32::Graphics::Gdi::HDC(hdc as *mut _));

@@ -79,6 +79,8 @@ pub enum Tool {
     AutoCount,
     /// Two opposite corners: a rectangular area.
     RectArea,
+    /// Drag a box: copy that area as a picture.
+    Snapshot,
 }
 
 impl Tool {
@@ -88,7 +90,7 @@ impl Tool {
             Tool::Measure(k) => Some(k),
             Tool::Volume | Tool::Cutout(_) | Tool::RectArea => Some(Kind::Area),
             Tool::Calibrate => Some(Kind::Length),
-            Tool::Select | Tool::Markup(_) | Tool::Viewport | Tool::AutoArea | Tool::AutoCount => None,
+            Tool::Select | Tool::Markup(_) | Tool::Viewport | Tool::AutoArea | Tool::AutoCount | Tool::Snapshot => None,
         }
     }
 }
@@ -117,6 +119,8 @@ pub enum TBtn {
     AutoArea,
     AutoCount,
     MoreTools,
+    MarkupMore,
+    Symbol,
     // Format bar (selected markups).
     FmtInfo,
     FontDown,
@@ -159,6 +163,8 @@ pub enum MenuKind {
     MoreTools,
     /// A filter chip of the Markups list.
     MarkupList(super::markuplist::Chip),
+    MarkupMore,
+    Symbol,
     /// Right-click on a measurement: maybe on one of its points
     /// (ring 0 = outline, ring k = cut-out k-1) or inside a cut-out.
     Context { id: u64, vertex: Option<(usize, usize)>, hole: Option<usize> },
@@ -192,6 +198,10 @@ pub enum PromptFor {
     GroupInputs(usize),
     /// Reply to markup `id`.
     Reply { id: u64 },
+    /// Number for a revision triangle being placed.
+    RevisionNumber,
+    /// Hyperlink of markup `id`.
+    Link { id: u64 },
     /// Password for a protected PDF (open it, or compare against it).
     Password { path: std::path::PathBuf, compare: bool },
 }
@@ -655,6 +665,8 @@ impl App {
             TBtn::AutoArea => "Auto area: click inside a room; it fills to the walls, bridging doors, cutting out columns  (D)",
             TBtn::AutoCount => "Auto count: drag a box around one symbol to count every copy on the sheet  (O)",
             TBtn::MoreTools => "Rectangle area (R), perimeter, circle / diameter, angle",
+            TBtn::MarkupMore => "Polygon, polyline, dimension, legend, snapshot",
+            TBtn::Symbol => "Symbols: revision triangle, check, cross, north arrow, question, HOLD",
             TBtn::Snap => "Snap to the drawing's line work  (S; hold Alt to place freely)",
             TBtn::Group => "Group (trade) for new measurements, and its prices",
             TBtn::Layer => "Layer for new measurements; show, hide or lock layers",
@@ -698,6 +710,11 @@ impl App {
                 self.status = Some("Auto area: click inside a room (door openings are bridged)".into());
             }
             TBtn::MoreTools => self.pending_menu = Some(MenuKind::MoreTools),
+            TBtn::MarkupMore => self.pending_menu = Some(MenuKind::MarkupMore),
+            TBtn::Symbol => {
+                self.set_tool(Tool::Markup(MKind::Symbol));
+                self.status = Some("Symbol: click where it goes".into());
+            }
             TBtn::AutoCount => {
                 self.set_tool(Tool::AutoCount);
                 self.status = Some("Auto count: drag a box around one symbol".into());
@@ -740,6 +757,12 @@ impl App {
         }
         if let MenuKind::MarkupList(chip) = kind {
             return self.markup_list_menu_items(chip);
+        }
+        if kind == MenuKind::MarkupMore {
+            return self.markup_more_items();
+        }
+        if kind == MenuKind::Symbol {
+            return self.symbol_items();
         }
         if kind == MenuKind::MoreTools {
             return vec![
@@ -883,7 +906,9 @@ impl App {
             | MenuKind::FmtStatus
             | MenuKind::PdfLayers
             | MenuKind::MoreTools
-            | MenuKind::MarkupList(_) => {
+            | MenuKind::MarkupList(_)
+            | MenuKind::MarkupMore
+            | MenuKind::Symbol => {
                 Vec::new()
             }
             MenuKind::Context { id, vertex, hole } => {
@@ -980,6 +1005,16 @@ impl App {
         }
         if let MenuKind::MarkupList(chip) = kind {
             self.markup_list_menu_result(chip, cmd);
+            return;
+        }
+        if kind == MenuKind::MarkupMore {
+            self.markup_more_result(cmd);
+            self.invalidate();
+            return;
+        }
+        if kind == MenuKind::Symbol {
+            self.symbol_result(cmd);
+            self.invalidate();
             return;
         }
         if kind == MenuKind::MoreTools {
@@ -1079,7 +1114,9 @@ impl App {
             | MenuKind::FmtStatus
             | MenuKind::PdfLayers
             | MenuKind::MoreTools
-            | MenuKind::MarkupList(_) => {}
+            | MenuKind::MarkupList(_)
+            | MenuKind::MarkupMore
+            | MenuKind::Symbol => {}
         }
         self.invalidate();
     }
@@ -1421,7 +1458,7 @@ impl App {
                 true
             }
             Tool::Markup(k) => self.markup_down(k, x, y),
-            Tool::Viewport | Tool::AutoCount => self.markup_down(MKind::Rect, x, y),
+            Tool::Viewport | Tool::AutoCount | Tool::Snapshot => self.markup_down(MKind::Rect, x, y),
             Tool::AutoArea => {
                 let p = self.page_pt(x, y);
                 self.auto_fill_at(p);
@@ -1747,6 +1784,13 @@ impl App {
                 (orig, moved)
             }
             EditDrag::MarkupMove { orig, moved, .. } | EditDrag::MarkupHandle { orig, moved, .. } => {
+                // A dimension shows its new length.
+                if let Some((a, b)) = self.takeoff.markups.iter().find(|m| m.id == orig.id && m.kind == MKind::Dimension).map(|m| (m.points[0], m.points[1])) {
+                    let t = self.dimension_text(a, b);
+                    if let Some(m) = self.takeoff.markups.iter_mut().find(|m| m.id == orig.id) {
+                        m.text = t;
+                    }
+                }
                 if moved {
                     self.undo.push(Undo::MarkupModified(orig));
                     self.save_takeoff();
@@ -2207,6 +2251,13 @@ impl App {
             }
             PromptFor::MarkupText { id } => self.set_markup_text(id, p.text.clone()),
             PromptFor::Reply { id } => self.add_reply(id, p.text.clone()),
+            PromptFor::RevisionNumber => {
+                if let Some(at) = self.stamp_at {
+                    let n = p.text.trim().to_string();
+                    self.place_symbol(at, if n.is_empty() { "Revision".into() } else { format!("Revision|{n}") });
+                }
+            }
+            PromptFor::Link { id } => self.set_link(id, p.text.clone()),
             PromptFor::Columns => {
                 let mut cols = Vec::new();
                 let mut errors = Vec::new();

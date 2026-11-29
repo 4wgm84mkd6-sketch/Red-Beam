@@ -99,6 +99,11 @@ Click **Markup** at the left of the toolbar, or press `M`, to switch to the mark
 | **Rect / Ellipse / Highlight** | Drag a box | `R` / `E` / `H` |
 | **Pen** | Draw freehand | |
 | **Stamp ▾** | Click where it goes and pick APPROVED, REVIEWED, REVISE & RESUBMIT, REJECTED, FOR CONSTRUCTION, … | |
+| **Symbol ▾** | Click where it goes: a numbered revision triangle, check mark, cross, north arrow, question mark or HOLD tag | |
+| **More ▾ → Polygon / Polyline** | Click the points, then Enter or double-click | |
+| **More ▾ → Dimension** | Drag, or click both ends. Shows the measured length at the sheet's scale, with architectural ticks, and updates when you move an end | |
+| **More ▾ → Legend** | Drag a box. It lists the markups on its sheet (type, colour, count) and keeps itself up to date | |
+| **More ▾ → Snapshot** | Drag a box. That area is copied to the clipboard as a picture, ready to paste into an email, Word or Excel (zoom in first for detail) | |
 
 * **Color ▾ / Width ▾ / Font ▾** set the style for new markups. These settings are remembered.
 * **Format bar:** select a markup and a second toolbar row appears:
@@ -117,11 +122,13 @@ Click **Markup** at the left of the toolbar, or press `M`, to switch to the mark
   * **Checkmarks:** tick a markup off with the box at its left.
   * **Replies:** select a markup to see its thread, then **Reply…**, or right-click a markup on the drawing → **Reply…**. Replies keep their author and date.
   * **Report ▾:** a summary of the markups as filtered, as Excel (with filters), CSV or a printable PDF. It includes sheet, type, text, author, date, status, checked and replies.
+* **Links:** right-click a markup → **Add a link** to a web address, a file, or a sheet number of the set (e.g. `A-501`). A small ↗ badge appears on the markup; click it to follow the link.
 * Markups save automatically with the takeoff file next to the PDF.
 * **Save PDF ▾:**
   * **Save a copy with markups** (optionally with takeoffs too) writes a new PDF with everything as real PDF annotations, each carrying its own appearance. They show in Bluebeam, Acrobat, Edge and Chrome, and can still be moved there.
   * **Save a flattened copy** burns markups and takeoffs into the drawing content, for issuing.
   * **Your original drawing is never modified.**
+* **Print at actual size** (Save PDF ▾): prints 1:1 so the drawing's scale holds on paper, e.g. a 36×24 sheet on a 36×24 plotter. Larger sheets are centred and cropped.
 * **Print** (`Ctrl+P`, or Save PDF ▾ → Print): the standard Windows print dialog, with page range and copies. Each sheet is fitted and auto-rotated to the paper, with markups and visible takeoffs drawn on.
 
 ### Importing markups from Bluebeam, Acrobat and others
@@ -192,7 +199,7 @@ The takeoff toolbar sits at the top-left of the drawing.
    * **Slope / pitch** (`6:12`, `1:12`, `26.6°`, `8.33%`) turns plan lengths and areas into true sloped size, for roofs and ramps.
    * **Wall height** on a length adds a **wall area**, e.g. drywall or paint, priced per SF.
 8. **Detail scales:** in **Scale ▾ → Add a detail scale**, drag a box around a detail drawn at a different scale (e.g. a 1/4" detail on a 1/8" plan), then pick its scale or calibrate inside it. Measurements whose first point is inside the box use that scale. Remove one from the same menu.
-9. **Presets ▾** (Bluebeam's Tool Chest): set up a tool or select a configured measurement, then **Save current tool as a preset**, e.g. *6" slab* (Volume, Concrete group, 6" depth) or *Type A wall* (Length, 9' wall height). Click a preset to measure with all its settings. Markup presets keep colour, width and font. Presets are saved with your settings and work in every drawing.
+9. **Presets ▾** (Bluebeam's Tool Chest): set up a tool or select a configured measurement, then **Save current tool as a preset**, e.g. *6" slab* (Volume, Concrete group, 6" depth) or *Type A wall* (Length, 9' wall height). Click a preset to measure with all its settings. Markup presets keep colour, width and font. Presets are saved with your settings and work in every drawing. **Export presets** writes them to a file to share with a colleague; **Import presets** adds the ones in such a file.
 10. **Custom columns:** add your own quantities on top of the measurements, for example waste, labour hours or crew days.
     * **Group ▾ → Custom columns…**: one column per line, written `Name = formula`. Formulas can use each group's quantities: `LF` length, `SF` area, `PERIM` perimeter, `WALL` wall area, `CY` volume, `EA` count and `COST`. In metric, the same names hold metres, m² and m³. They can also use inputs you name yourself, plus `+ - * / ^ ( )`, `%`, `MIN`, `MAX`, `ROUND`, `ROUNDUP`, `ROUNDDOWN` and `ABS`.
     * **Group ▾ → (group) → Inputs**: each group's own input values, e.g. `waste = 10, hours_per_sf = 0.02`.
@@ -334,6 +341,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/xlsxlink.rs` | Live estimate link: updates an existing .xlsx in place (Red-Beam sheet, RB_ named cells) (unit-tested) |
 | `src/app/link.rs` | Export menu link, quantities table and named values |
 | `src/app/markuplist.rs` | Markups list: filters, checkmarks, replies, summary reports |
+| `src/app/markup_extras.rs` | Symbols, legend, links, snapshot, More markup tools |
 | `src/app/tabs.rs` | Document tabs (park and restore per-document state), tab strip |
 | `src/app/find.rs` | Find / Go to sheet UI, highlighted hits, clickable sheet links |
 | `src/snap.rs` | Snap index over a sheet's line work: nearest corner, else nearest point on a line (unit-tested) |

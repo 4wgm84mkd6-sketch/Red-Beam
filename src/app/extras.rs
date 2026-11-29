@@ -16,6 +16,8 @@ const CMD_VP_CALIBRATE: usize = 30_900;
 const CMD_PRESET: usize = 31_000;
 const CMD_PRESET_DEL: usize = 32_000;
 const CMD_PRESET_SAVE: usize = 32_900;
+const CMD_PRESET_EXPORT: usize = 32_901;
+const CMD_PRESET_IMPORT: usize = 32_902;
 const CMD_SHEETS_COMBINE: usize = 33_000;
 const CMD_SHEETS_FOLDER: usize = 33_001;
 const CMD_SHEETS_EXTRACT: usize = 33_002;
@@ -150,6 +152,9 @@ impl App {
         }
         v.push(sep());
         v.push(item(CMD_PRESET_SAVE, "Save current tool as a preset\u{2026}", false));
+        v.push(sep());
+        v.push(item(CMD_PRESET_EXPORT, "Export presets to a file (to share)\u{2026}", false));
+        v.push(item(CMD_PRESET_IMPORT, "Import presets from a file\u{2026}", false));
         if !self.settings.presets.is_empty() {
             v.push(submenu("Delete a preset", self.settings.presets.iter().enumerate().map(|(i, p)| item(CMD_PRESET_DEL + i, p.name.clone(), false)).collect()));
         }
@@ -158,6 +163,18 @@ impl App {
 
     pub(super) fn preset_menu_result(&mut self, cmd: usize) {
         let n = self.settings.presets.len();
+        if cmd == CMD_PRESET_EXPORT {
+            if self.settings.presets.is_empty() {
+                self.pending_info = Some("There are no presets to export yet.".into());
+            } else {
+                self.pending_preset_file = Some(false);
+            }
+            return;
+        }
+        if cmd == CMD_PRESET_IMPORT {
+            self.pending_preset_file = Some(true);
+            return;
+        }
         if cmd == CMD_PRESET_SAVE {
             if self.preset_from_context("x").is_none() {
                 self.pending_info = Some(
@@ -430,6 +447,33 @@ impl App {
         match &self.active_preset {
             Some(p) => format!("\u{2605} {} \u{25BE}", p.name),
             None => "Presets \u{25BE}".into(),
+        }
+    }
+}
+
+impl App {
+    /// Write the presets to a JSON file others can import.
+    pub fn export_presets(&mut self, path: std::path::PathBuf) {
+        match serde_json::to_string_pretty(&self.settings.presets).map_err(|e| e.to_string()).and_then(|j| std::fs::write(&path, j).map_err(|e| e.to_string())) {
+            Ok(()) => self.pending_info = Some(format!("Saved {} presets to\n{}\n\nShare the file; others use Presets \u{25BE} \u{2192} Import.", self.settings.presets.len(), path.display())),
+            Err(e) => self.pending_error = Some(format!("Could not write {}:\n{e}", path.display())),
+        }
+    }
+
+    /// Add the presets in a JSON file (same name: replaced).
+    pub fn import_presets(&mut self, path: std::path::PathBuf) {
+        let read = std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<Vec<Preset>>(&t).map_err(|e| e.to_string()));
+        match read {
+            Ok(list) => {
+                let n = list.len();
+                for p in list {
+                    self.settings.presets.retain(|q| q.name != p.name);
+                    self.settings.presets.push(p);
+                }
+                self.settings.save();
+                self.pending_info = Some(format!("Imported {n} presets (Presets \u{25BE})."));
+            }
+            Err(e) => self.pending_error = Some(format!("{} isn't a Red-Beam presets file:\n{e}", path.display())),
         }
     }
 }

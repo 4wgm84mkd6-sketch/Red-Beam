@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 25] = [
+const STEPS: [&str; 27] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -44,6 +44,8 @@ const STEPS: [&str; 25] = [
     "23-custom-columns",
     "24-excel-link",
     "25-markups-list",
+    "26-markup-extras",
+    "27-snapshot-presets",
 ];
 
 pub struct Smoke {
@@ -545,6 +547,84 @@ impl App {
                     sm.note(format!("callouts shown: {shown}; report: {}", csv.replace('\n', " / ")));
                     if !csv.contains("ASI-3") {
                         sm.note("ERROR: the reply is missing from the markups report");
+                    }
+                }
+            }
+            "26-markup-extras" => {
+                // Polygon, polyline, dimension, symbols, a legend and a link
+                // on S-201, with the Markups list closed.
+                self.markup_filter = Default::default();
+                self.settings.panel_open = false;
+                self.go_to_page(2);
+                self.markup_mode = true;
+                self.apply_fit(super::FitMode::Page);
+                let click = |app: &mut App, p: [f32; 2]| {
+                    let sp = app.to_screen(p);
+                    app.tools_canvas_down(sp[0], sp[1]);
+                };
+                self.set_tool(Tool::Markup(MKind::Polygon));
+                for p in [[900.0, 400.0], [1100.0, 380.0], [1150.0, 560.0], [950.0, 600.0]] {
+                    click(self, p);
+                }
+                self.finish_measure();
+                self.set_tool(Tool::Markup(MKind::Polyline));
+                for p in [[1300.0, 400.0], [1400.0, 500.0], [1500.0, 420.0], [1600.0, 520.0]] {
+                    click(self, p);
+                }
+                self.finish_measure();
+                let dim_text = self.dimension_text([700.0, 1650.0], [1180.0, 1650.0]);
+                self.add_markup(MKind::Dimension, vec![[700.0, 1650.0], [1180.0, 1650.0]], dim_text);
+                for (i, name) in ["Revision|4", "Check", "Cross", "North", "Question", "Hold"].iter().enumerate() {
+                    self.place_symbol([800.0 + i as f32 * 120.0, 800.0], name.to_string());
+                }
+                let legend = self.add_markup(MKind::Legend, vec![[1700.0, 900.0], [2000.0, 1260.0]], String::new());
+                if let Some(id) = legend {
+                    self.set_link(id, "A-101".into());
+                }
+                let kinds: Vec<String> = self.takeoff.markups.iter().filter(|m| m.sheet == 2).map(|m| m.summary()).collect();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("markups on S-201: {kinds:?}"));
+                    for want in ["Polygon", "Polyline", "Dimension", "Symbol", "Legend"] {
+                        if !kinds.iter().any(|k| k.starts_with(want)) {
+                            sm.note(format!("ERROR: no {want} markup"));
+                        }
+                    }
+                }
+                self.set_tool(Tool::Select);
+            }
+            "27-snapshot-presets" => {
+                // Snapshot of the legend area to the clipboard, and presets
+                // exported and imported again.
+                let b = [1700.0f32, 900.0, 2000.0, 1260.0];
+                self.set_tool(Tool::Snapshot);
+                self.snapshot_box(b);
+                let Some(out) = self.smoke.as_ref().map(|s| s.out.clone()) else { return };
+                self.settings.presets = vec![crate::settings::Preset {
+                    name: "6in slab".into(),
+                    tool: crate::settings::PresetTool::Volume,
+                    group: "Concrete".into(),
+                    layer: crate::takeoff::DEFAULT_LAYER.into(),
+                    ends: Default::default(),
+                    leader: Default::default(),
+                    depth_in: Some(6.0),
+                    height_in: None,
+                    slope: None,
+                    color: 0,
+                    width: 2.0,
+                    font: 14.0,
+                    bold: false,
+                    italic: false,
+                    text_color: None,
+                    fill: None,
+                }];
+                self.export_presets(out.join("presets.json"));
+                self.settings.presets.clear();
+                self.import_presets(out.join("presets.json"));
+                let n = self.settings.presets.len();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("presets after export + import: {n}"));
+                    if n != 1 {
+                        sm.note("ERROR: presets did not round-trip");
                     }
                 }
             }

@@ -137,7 +137,7 @@ impl App {
     pub(super) fn markup_rows(&self, c: &RectF, scroll: f32) -> (Vec<(Row, u32, RectF)>, f32) {
         let s = self.s();
         let top = self.markup_list_top(c);
-        let mut y = top + 4.0 * s - scroll;
+        let mut y = top + 14.0 * s - scroll;
         let mut rows = Vec::new();
         let by_sheet = self.markup_filter.sort == SortBy::Sheet;
         let mut last_sheet = None;
