@@ -310,6 +310,23 @@ pub fn erase(img: &mut [u8], w: u32, h: u32, scale: f32, clouds: &[Cloud], tags:
     }
 }
 
+impl Cloud {
+    /// The same cloud moved by (dx, dy).
+    pub fn moved(&self, dx: f32, dy: f32) -> Cloud {
+        Cloud {
+            rect: [self.rect[0] + dx, self.rect[1] + dy, self.rect[2] + dx, self.rect[3] + dy],
+            tag: self.tag.clone(),
+            outline: self.outline.iter().map(|p| [p[0] + dx, p[1] + dy]).collect(),
+        }
+    }
+}
+
+impl Tag {
+    pub fn moved(&self, dx: f32, dy: f32) -> Tag {
+        Tag { rect: [self.rect[0] + dx, self.rect[1] + dy, self.rect[2] + dx, self.rect[3] + dy], number: self.number.clone() }
+    }
+}
+
 /// Which changes lie in (or touch) a cloud, and which clouds hold a change.
 pub fn check(changes: &[[f32; 4]], clouds: &[Cloud]) -> (Vec<bool>, Vec<bool>) {
     let margin = 6.0;

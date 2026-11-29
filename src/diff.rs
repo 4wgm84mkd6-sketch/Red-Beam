@@ -253,11 +253,17 @@ pub fn shift_image(img: &[u8], w: u32, h: u32, dx: i32, dy: i32) -> Vec<u8> {
     out
 }
 
+/// The shift (pixels, old -> new) that lines two renders up, searched up
+/// to 1/16 of the long edge.
+pub fn align_images(old: &[u8], new: &[u8], w: u32, h: u32) -> (i32, i32) {
+    align(&ink_mask(old, w, h), &ink_mask(new, w, h), w, h, (w.max(h) / 16).max(8))
+}
+
 /// Line the old render up with the new one, then find the changes.
 /// Returns the shift used (pixels, old -> new) and the changed regions.
+#[allow(dead_code)] // the app erases clouds between the two steps
 pub fn find_changes_aligned(old: &[u8], new: &[u8], w: u32, h: u32) -> ((i32, i32), Vec<Region>) {
-    let max = (w.max(h) / 16).max(8);
-    let (dx, dy) = align(&ink_mask(old, w, h), &ink_mask(new, w, h), w, h, max);
+    let (dx, dy) = align_images(old, new, w, h);
     let moved = shift_image(old, w, h, dx, dy);
     ((dx, dy), find_changes(&moved, new, w, h))
 }

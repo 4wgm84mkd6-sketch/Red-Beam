@@ -552,17 +552,24 @@ pub fn compare_sheets(
         Some(d) => d,
         None => new,
     };
-    let Some(mut old_px) = od.render(&job(op), so, cancel)? else { return Ok(None) };
+    let Some(old_px) = od.render(&job(op), so, cancel)? else { return Ok(None) };
     let Some((old_clouds, old_tags)) = clouds_of(od, op, so, cancel)? else { return Ok(None) };
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    // The clouds and tags themselves aren't drawing changes.
-    crate::clouds::erase(&mut new_px, w, h, scale, &clouds, &tags);
-    crate::clouds::erase(&mut old_px, w, h, scale, &old_clouds, &old_tags);
     // Re-plotted or shifted sheets are lined up automatically.
-    let ((dx, dy), regions) = crate::diff::find_changes_aligned(&old_px, &new_px, w, h);
+    let (dx, dy) = crate::diff::align_images(&old_px, &new_px, w, h);
     let shift = (dx as f32 / scale, dy as f32 / scale);
+    let mut old_px = crate::diff::shift_image(&old_px, w, h, dx, dy);
+    // The clouds and tags themselves aren't drawing changes: wipe every
+    // cloud band and tag from both sheets (lines under them go from both).
+    let mut all_clouds: Vec<crate::clouds::Cloud> = old_clouds.iter().map(|c| c.moved(shift.0, shift.1)).collect();
+    all_clouds.extend(clouds.iter().cloned());
+    let mut all_tags: Vec<crate::clouds::Tag> = old_tags.iter().map(|t| t.moved(shift.0, shift.1)).collect();
+    all_tags.extend(tags.iter().cloned());
+    crate::clouds::erase(&mut new_px, w, h, scale, &all_clouds, &all_tags);
+    crate::clouds::erase(&mut old_px, w, h, scale, &all_clouds, &all_tags);
+    let regions = crate::diff::find_changes(&old_px, &new_px, w, h);
     let rects: Vec<[f32; 4]> = regions.iter().map(|r| [r.x0 as f32 / scale, r.y0 as f32 / scale, r.x1 as f32 / scale, r.y1 as f32 / scale]).collect();
     let (clouded, cloud_used) = crate::clouds::check(&rects, &clouds);
     let new_cloud = crate::clouds::new_clouds(&clouds, &old_clouds, shift);
