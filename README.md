@@ -322,6 +322,25 @@ Files inside the project folder are stored relative to it, so the whole folder c
 * **Crash reports.** A crash writes `%LOCALAPPDATA%\Red-Beam\crash.log`: which file and sheet were open, plus the error and a stack trace. A crash inside the PDF engine also writes `crash.dmp`. The next start shows where the report is, so it can be sent in and the cause fixed.
 * **Tested on every build.** CI launches the real app on Windows (`RedBeam.exe --smoke tests/sample-set.pdf out`), steps through the main screens and saves a screenshot of each: open, page list, discipline jump, format bar, quantities, text editing, help and compare. A panic, crash or error dialog fails the build before it's released. The screenshots are uploaded as the `smoke-screenshots` artifact. `tests/make_sample.py` generates the sample set and its earlier revision.
 
+### Sheet profile (DATUM Phase 0)
+
+To measure how your own sheets behave, run this in a Command Prompt:
+
+```
+RedBeam.exe --profile "C:\Jobs\Tower\Sheets"
+```
+
+You can give it one or more PDFs or folders. Folders are searched for PDFs. Nothing is changed. When it's done, Windows Explorer opens a **Red-Beam sheet profile** folder next to the drawings (or the folder given with `--out`), containing:
+
+* **profile.md:** the summary.
+  * Median and worst parse and render times at four zoom levels: thumbnail, fit to screen, the 4096 px base image, and zoomed right in at 300 dpi.
+  * Object counts.
+  * Which sheets have PDF layers, grid bubbles with grid lines, room/unit/door tags, area tags and scale notes.
+  * What that means for linking sheets to building components.
+* **profile.csv:** every number for every sheet.
+
+The installed copy is in `%LOCALAPPDATA%\Programs\Red-Beam\RedBeam.exe`.
+
 ## How it works
 
 ```
@@ -397,6 +416,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/app/history.rs` | Sheet history: timeline strip of a sheet's versions across issues, scrubbing with overlay compare |
 | `src/app/report.rs` | Issue report: background compare of matched sheets, thumbnails, report PDF, click-through to compare |
 | `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |
+| `src/profile.rs` | Sheet profiler (`--profile`): timings, object counts, layers, grids and tags per sheet; CSV and summary |
+| `src/sheetscan.rs` | Grid bubbles, callouts and tags found in a sheet's paths and text (unit-tested) |
 | `src/app/smoke.rs` | CI smoke test: steps through the screens and saves screenshots |
 | `src/crash.rs` | Panic and native crash reports (crash.log, crash.dmp) |
 | `src/png.rs` | Minimal PNG writer for smoke-test screenshots (unit-tested) |

@@ -18,9 +18,11 @@ mod install;
 mod markup;
 mod ocr;
 mod pdfium;
+mod profile;
 mod project;
 mod png;
 mod settings;
+mod sheetscan;
 mod sheets;
 mod snap;
 mod symbols;
@@ -581,6 +583,50 @@ fn main() -> Result<()> {
             Err(e) => {
                 if !quiet {
                     error_box(HWND::default(), &e);
+                }
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    // RedBeam.exe --profile <pdf or folder>... [--out <folder>] [--quiet]:
+    // DATUM Phase 0 sheet profile (CSV + summary), no window.
+    if args.first().is_some_and(|a| a == "--profile") {
+        let mut inputs = Vec::new();
+        let mut out = None;
+        let mut it = args[1..].iter();
+        while let Some(a) = it.next() {
+            if a == "--out" {
+                out = it.next().map(PathBuf::from);
+            } else if a != "--quiet" {
+                inputs.push(PathBuf::from(a));
+            }
+        }
+        if inputs.is_empty() {
+            if !quiet {
+                error_box(HWND::default(), "Usage: RedBeam.exe --profile <PDF or folder of PDFs>... [--out <folder>]");
+            }
+            std::process::exit(2);
+        }
+        let out = out.unwrap_or_else(|| {
+            let base = if inputs[0].is_dir() { inputs[0].clone() } else { inputs[0].parent().map(PathBuf::from).unwrap_or_default() };
+            base.join("Red-Beam sheet profile")
+        });
+        let rows = profile::run(&inputs, &mut |_| {});
+        let report = profile::summary(&rows, &inputs, &update::build_label());
+        let written = std::fs::create_dir_all(&out)
+            .and_then(|_| std::fs::write(out.join("profile.csv"), profile::csv(&rows)))
+            .and_then(|_| std::fs::write(out.join("profile.md"), &report));
+        match written {
+            Ok(()) if !quiet => unsafe {
+                let msg = format!("Profiled {} sheets.\n\nThe report is in\n{}\n\n(profile.md is the summary; profile.csv has every number per sheet.)", rows.len(), out.display());
+                MessageBoxW(None, &HSTRING::from(msg), w!("Red-Beam sheet profile"), MB_OK | MB_ICONINFORMATION);
+                let _ = std::process::Command::new("explorer").arg(&out).spawn();
+            },
+            Ok(()) => {}
+            Err(e) => {
+                if !quiet {
+                    error_box(HWND::default(), &format!("Could not write the report to {}:\n{e}", out.display()));
                 }
                 std::process::exit(1);
             }

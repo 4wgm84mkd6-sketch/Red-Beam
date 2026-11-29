@@ -451,6 +451,17 @@ fn error_text(code: u32) -> &'static str {
 /// PDF points (1/72 in) to DIPs (1/96 in).
 const PT_TO_DIP: f32 = 96.0 / 72.0;
 
+/// Objects on a sheet (profiler).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ObjStats {
+    pub paths: usize,
+    pub segments: usize,
+    pub text: usize,
+    pub images: usize,
+    pub shadings: usize,
+    pub forms: usize,
+}
+
 pub struct Document {
     lib: &'static Lib,
     doc: Doc,
@@ -509,6 +520,46 @@ impl Document {
             unsafe { (self.lib.close_page)(old) };
         }
         Ok(p)
+    }
+
+    /// Parse a sheet from scratch (timed) and count its objects, forms
+    /// included. For the Phase 0 profiler.
+    pub fn object_stats(&mut self, page: u32) -> Result<(ObjStats, f64), String> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            if let Some(ix) = self.pages.iter().position(|(i, _)| *i == page) {
+                let (_, p) = self.pages.remove(ix);
+                (self.lib.close_page)(p);
+            }
+            let t = std::time::Instant::now();
+            let p = self.page(page)?;
+            let parse_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let lib = self.lib;
+            let mut st = ObjStats::default();
+            let mut stack: Vec<Obj> = (0..(lib.page_count_objects)(p)).map(|i| (lib.page_get_object)(p, i)).collect();
+            while let Some(obj) = stack.pop() {
+                if obj.is_null() {
+                    continue;
+                }
+                match (lib.obj_get_type)(obj) {
+                    1 => st.text += 1,
+                    OBJ_PATH => {
+                        st.paths += 1;
+                        st.segments += (lib.path_count_segments)(obj).max(0) as usize;
+                    }
+                    3 => st.images += 1,
+                    4 => st.shadings += 1,
+                    OBJ_FORM => {
+                        st.forms += 1;
+                        for i in 0..(lib.form_count_objects)(obj).max(0) as u32 {
+                            stack.push((lib.form_get_object)(obj, i));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok((st, parse_ms))
+        }
     }
 
     /// Hide these PDF layers. Loaded pages are dropped so they reload (from
