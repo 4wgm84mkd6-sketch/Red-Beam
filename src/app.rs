@@ -176,7 +176,7 @@ struct Compare {
     /// Detected changes per (old sheet, new sheet).
     changes: HashMap<(u32, u32), Vec<Change>>,
     diff_failed: HashSet<(u32, u32)>,
-    /// How far the old sheet moves to line up with the new one (points),
+    /// How far the old sheet moves to line up with the new one (page units),
     /// per (old sheet, new sheet).
     shifts: HashMap<(u32, u32), (f32, f32)>,
     /// Change being viewed (Next/Prev).
@@ -1114,7 +1114,7 @@ impl App {
         }
     }
 
-    /// How far the paired old sheet is moved to line up (points).
+    /// How far the paired old sheet is moved to line up (page units).
     fn cmp_shift(&self) -> (f32, f32) {
         let (Some((_, op)), Some(doc), Some(c)) = (self.cmp_pair(), self.doc.as_ref(), self.cmp.as_ref()) else { return (0.0, 0.0) };
         c.shifts.get(&(op, doc.current)).copied().unwrap_or((0.0, 0.0))
@@ -1711,7 +1711,7 @@ impl App {
                     let key = (op, job.page);
                     match changes {
                         Ok((shift, list)) => {
-                            let moved = if shift == (0.0, 0.0) { String::new() } else { format!(" (old sheet shifted {:.0}, {:.0} pt to line up)", shift.0, shift.1) };
+                            let moved = if shift == (0.0, 0.0) { String::new() } else { format!(" (old sheet moved {:.2}\", {:.2}\" to line up)", shift.0 / 96.0, shift.1 / 96.0) };
                             self.render_log.push_front(format!("sheet {}\tchange detection: {} found{moved}  {ms:.0} ms", job.page + 1, list.len()));
                             self.render_log.truncate(8);
                             c.changes.insert(key, list);

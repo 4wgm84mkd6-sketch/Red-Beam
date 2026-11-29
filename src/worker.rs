@@ -474,8 +474,8 @@ impl WorkerGpu {
     }
 }
 
-/// Changes between two revisions, and how far the old sheet moves (points)
-/// to line up with the new one.
+/// Changes between two revisions, and how far the old sheet moves (page
+/// units, 1/96 in) to line up with the new one.
 pub type Aligned = ((f32, f32), Vec<Change>);
 
 /// Render both revisions of a sheet at the same scale and find what

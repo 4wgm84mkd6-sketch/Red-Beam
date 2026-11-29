@@ -114,7 +114,7 @@ pub struct Issue {
     pub report: Option<IssueReport>,
 }
 
-/// A changed area on a sheet, in page points of the new sheet.
+/// A changed area on a sheet, in page units (1/96 in) of the new sheet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChangeBox {
     pub rect: [f32; 4],
@@ -127,7 +127,8 @@ pub struct ChangeBox {
 pub struct SheetDiff {
     pub new: SheetRef,
     pub old: SheetRef,
-    /// The old sheet moved by this much (points) lines up with the new one.
+    /// The old sheet moved by this much (page units, 1/96 in) lines up
+    /// with the new one.
     pub shift: (f32, f32),
     pub changes: Vec<ChangeBox>,
 }

@@ -717,9 +717,10 @@ impl App {
             notes.push(format!("report {}: {} of {} sheets changed, {} changes [{}]", iss.name, r.changed().count(), r.sheets.len(), r.change_count(), sheets.join("; ")));
         }
         // The bulletin was plotted 30 pt right and 20 pt lower: its A-101
-        // must line up with the CD set's (shift about -30, -20).
+        // must line up with the CD set's (shift about -40, -26.7 in page
+        // units of 1/96 in).
         let aligned = p.data.issues.last().and_then(|i| i.report.as_ref()).and_then(|r| r.sheets.iter().find(|d| d.new.number.as_deref() == Some("A-101"))).map(|d| d.shift);
-        if !aligned.is_some_and(|(x, y)| (x + 30.0).abs() < 3.0 && (y + 20.0).abs() < 3.0) {
+        if !aligned.is_some_and(|(x, y)| (x + 40.0).abs() < 3.0 && (y + 26.7).abs() < 3.0) {
             notes.push(format!("ERROR: the re-plotted bulletin sheet was not lined up: {aligned:?}"));
         }
         let cd = p.data.issues.last().map(|i| p.data.register(i.id)).unwrap_or_default();

@@ -327,7 +327,7 @@ impl App {
                         (false, true) => "No change".to_string(),
                         (false, false) => "Drawing changed".to_string(),
                     };
-                    let moved = if d.shift == (0.0, 0.0) { String::new() } else { format!("{:.0}, {:.0} pt", d.shift.0, d.shift.1) };
+                    let moved = if d.shift == (0.0, 0.0) { String::new() } else { format!("{:.2}\", {:.2}\"", d.shift.0 / 96.0, d.shift.1 / 96.0) };
                     (
                         what,
                         d.changes.len().to_string(),
