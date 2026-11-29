@@ -228,7 +228,7 @@ impl App {
                 "No sheets were found in this issue's PDFs.".to_string()
             } else if first {
                 format!("{} sheets (the first issue)", reg.len())
-            } else if matches!(iss.phase, Phase::Bulletin | Phase::Asi | Phase::Addendum | Phase::Rfi) {
+            } else if iss.partial() {
                 format!("+{a} added   ~{n} renamed   {same} reissued unchanged   (partial issue)")
             } else {
                 format!("+{a} added   ~{n} renamed   \u{2212}{r} removed   {same} unchanged")
