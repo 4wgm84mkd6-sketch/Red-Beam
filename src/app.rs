@@ -30,6 +30,7 @@ mod panel;
 mod comments;
 mod costs;
 mod history;
+mod logview;
 mod projects;
 mod report;
 mod session;
@@ -138,6 +139,7 @@ Tab\tCompare: overlay \u{2192} old \u{2192} new\n\
 ,  /  .\tCompare: previous / next detected change\n\
 [  /  ]\tCompare: shift the old sheet pairing\n\
 Ctrl+H\tSheet history: every version of this sheet (project)\n\
+Ctrl+L\tSheet Log: every sheet \u{00D7} every issue (project)\n\
 Ctrl+Shift+\u{2190} / \u{2192}\tSheet history: older / newer version\n\
 F2\tPerformance readout\n\
 F4\tSwitch PDF engine (PDFium / Windows)\n\
@@ -420,6 +422,10 @@ pub struct App {
     report_ch: report::ReportChannel,
     report_jump: Option<report::ReportJump>,
     history: Option<history::SheetHistory>,
+    /// The Sheet Log screen (Ctrl+L), and one put aside while a sheet
+    /// opened from it is on screen.
+    sheet_log: Option<logview::LogView>,
+    parked_log: Option<logview::LogView>,
     /// Bumped whenever a takeoff is saved (cost of change is recomputed).
     takeoff_gen: u64,
     /// A comment to select once its file has opened (project search).
@@ -852,6 +858,8 @@ impl App {
             report_ch: report::ReportChannel::new(),
             report_jump: None,
             history: None,
+            sheet_log: None,
+            parked_log: None,
             takeoff_gen: 0,
             pending_focus: None,
             pending_sheet_save: None,
@@ -2401,6 +2409,7 @@ impl App {
             self.paint_history();
             self.paint_tools_ui();
             self.paint_tabs();
+            self.paint_sheet_log();
             self.paint_panel();
             self.paint_bar();
             self.paint_prompt();
@@ -2535,6 +2544,9 @@ impl App {
                 self.go_to_page(n - 1);
             }
             self.goto_buf.clear();
+            self.invalidate();
+        } else if k == VK_ESCAPE && self.sheet_log.is_some() {
+            self.sheet_log = None;
             self.invalidate();
         } else if k == VK_ESCAPE {
             self.goto_buf.clear();
@@ -2773,6 +2785,9 @@ impl App {
                     // Settings: wheel zooms (Ctrl+wheel scrolls), or wheel
                     // scrolls (Ctrl+wheel zooms).
                     let zoom = self.settings.wheel_zooms != ctrl;
+                    if self.sheet_log_wheel(pt.x as f32, pt.y as f32, delta, shift || msg == WM_MOUSEHWHEEL) {
+                        return Some(0);
+                    }
                     if self.history_wheel(pt.x as f32, pt.y as f32, delta) {
                         return Some(0);
                     }
@@ -2821,6 +2836,11 @@ impl App {
                     } else if self.over_panel(fx, fy) {
                         if left {
                             self.panel_click(fx, fy);
+                        }
+                    } else if self.over_sheet_log(fx, fy) {
+                        // The Sheet Log covers the drawing: clicks are for it.
+                        if left {
+                            self.sheet_log_click(fx, fy);
                         }
                     } else if left && self.history_down(fx, fy) {
                         SetCapture(hwnd);
@@ -2871,6 +2891,9 @@ impl App {
                     self.mouse = (x, y);
                     if self.history_drag(x as f32) {
                         return Some(0);
+                    }
+                    if self.sheet_log.is_some() {
+                        self.invalidate(); // hover highlight in the log
                     }
                     if self.markup_draft_move(x as f32, y as f32) || self.edit_drag_move(x as f32, y as f32) {
                         return Some(0);

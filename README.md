@@ -313,6 +313,21 @@ Carried items are saved in the new PDF's own takeoff file (the PDFs are never to
 
 The report is saved in the project file, so it is there next time without comparing again. Adding an issue between two others, re-reading one or removing one redoes the reports after it.
 
+**Sheet Log.** Press **Ctrl+L** (or **Sheet Log** in the Project tab) for the whole project on one screen:
+
+* **Rows:** sheets, grouped by discipline (G, C, A, S, M, E, P…).
+* **Columns:** issues across the top, oldest to newest, then **Latest** (the newest issue that revised the sheet). The column headers show Δ12 / Add. 2 for deltas and addenda, and the phase for sets.
+* **Cells:**
+  * **● issued** first issue
+  * **✚ new**
+  * **▲ 3 Δ2 ⚠1** changed: 3 changes, clouded with delta 2, 1 change not clouded
+  * **═ same** reissued unchanged
+  * **~ renamed**
+  * **✖ removed** by a full set
+  * **·** not in that issue
+
+**Changed sheets only** hides sheets no issue has touched. The mouse wheel scrolls sheets, Shift+wheel scrolls issues. Click a cell to open that version of the sheet with the version before it overlaid (red/blue). **Ctrl+L** brings the log back where you left it, and **Ctrl+H** steps through that sheet's other versions. **Export to Excel…** writes the same grid, colour-coded, with frozen headers.
+
 **Assigning sheet numbers.** Every page has to land on the right sheet number for the register, reports and history to be right. Red-Beam looks for the number in three places, in order:
 
 1. the bookmarks or page labels
@@ -433,6 +448,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/costdiff.rs` | Cost of change: per-group quantities and cost of two sets, the difference, Excel export (unit-tested) |
 | `src/app/costs.rs` | Cost of change in the Project tab: sets at two issues, takeoff snapshots, comparison issue menu |
 | `src/app/comments.rs` | Comment tracking: due dates, RFI / ASI links, may-be-addressed, counts and search across every issue |
+| `src/sheetlog.rs` | Sheet Log: every sheet × every issue, cell states, Excel export (unit-tested) |
+| `src/app/logview.rs` | Sheet Log screen (Ctrl+L): grid, scrolling, click a cell to open that version over the previous |
 | `src/app/history.rs` | Sheet history: timeline strip of a sheet's versions across issues, scrubbing with overlay compare |
 | `src/app/report.rs` | Issue report: background compare of matched sheets, thumbnails, report PDF, click-through to compare |
 | `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |

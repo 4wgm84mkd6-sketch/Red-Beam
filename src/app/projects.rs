@@ -62,6 +62,9 @@ pub struct OpenProject {
     pub cost_base: std::collections::HashMap<u64, u64>,
     /// Cost of change, computed when shown.
     pub costs: super::costs::CostCache,
+    /// Bumped on every save, so views built from the project (the Sheet
+    /// Log) know to rebuild.
+    pub gen: std::cell::Cell<u64>,
     /// Comment counts on the current set, computed when shown.
     pub stats: super::comments::StatsCache,
     /// Last project search: (query, results).
@@ -93,6 +96,8 @@ pub enum PRow {
     CloseProject,
     /// Timeline of the sheet on screen.
     History,
+    /// The Sheet Log screen.
+    SheetLog,
     /// Open / overdue / may-be-addressed comment counts.
     Comments(String),
     Search,
@@ -157,6 +162,8 @@ impl App {
             y += 40.0 * s;
         }
         if !p.data.issues.is_empty() {
+            rows.push((PRow::SheetLog, RectF::new(c.l + 10.0 * s, y, c.r - 10.0 * s, y + 32.0 * s)));
+            y += 40.0 * s;
             rows.push((PRow::Search, RectF::new(c.l + 10.0 * s, y, c.r - 10.0 * s, y + 32.0 * s)));
             y += 40.0 * s;
             if let Some((open, overdue, may)) = self.comment_stats().filter(|st| st.0 > 0) {
@@ -354,6 +361,7 @@ impl App {
                 }
                 PRow::AddIssue => button("Add issue\u{2026}"),
                 PRow::CloseProject => button("Close project"),
+                PRow::SheetLog => button(if self.sheet_log.is_some() { "Hide the Sheet Log   (Ctrl+L)" } else { "Sheet Log: every sheet \u{00D7} every issue   (Ctrl+L)" }),
                 PRow::Search => button("Search comments and sheets in every issue\u{2026}"),
                 PRow::Comments(t) => {
                     let warn = self.comment_stats().is_some_and(|st| st.1 + st.2 > 0);
@@ -541,6 +549,7 @@ impl App {
             PRow::Reopen(path) => self.open_project(path),
             PRow::AddIssue => self.pending_menu = Some(MenuKind::AddIssue),
             PRow::History => self.toggle_history(),
+            PRow::SheetLog => self.toggle_sheet_log(),
             PRow::Search => self.ask_project_search(),
             PRow::Comments(_) => {}
             PRow::Hit(k) => {
@@ -556,6 +565,8 @@ impl App {
             PRow::CloseProject => {
                 self.cancel_reports();
                 self.history = None;
+                self.sheet_log = None;
+                self.parked_log = None;
                 self.project = None;
                 self.settings.last_project = None;
                 self.settings.save();
@@ -694,6 +705,7 @@ impl App {
             thumbs: Default::default(),
             cost_base: Default::default(),
             costs: Default::default(),
+            gen: Default::default(),
             stats: Default::default(),
             search: None,
         });
@@ -710,6 +722,7 @@ impl App {
     pub(super) fn save_project(&mut self) {
         let Some(p) = &self.project else { return };
         p.costs.borrow_mut().clear();
+        p.gen.set(p.gen.get() + 1);
         *p.stats.borrow_mut() = None;
         if let Err(e) = p.data.save(&p.path) {
             self.pending_error = Some(format!("Could not save the project:\n{e}"));

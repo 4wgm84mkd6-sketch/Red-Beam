@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 36] = [
+const STEPS: [&str; 38] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -55,6 +55,8 @@ const STEPS: [&str; 36] = [
     "34-comment-tracking",
     "35-delta-sheets",
     "36-assign-sheet",
+    "37-sheet-log",
+    "38-log-cell",
 ];
 
 pub struct Smoke {
@@ -257,6 +259,17 @@ impl App {
                 sm.note(note);
                 if !ok {
                     sm.note(format!("ERROR: {step} is not as expected"));
+                }
+            }
+        }
+        if step == "38-log-cell" {
+            let sheet = self.doc.as_ref().map(|d| format!("{} sheet {}", d.name, d.current + 1)).unwrap_or_default();
+            let cmp = self.cmp.as_ref().and_then(|c| c.doc.as_ref()).map(|d| d.name.clone());
+            let back = self.parked_log.is_some();
+            if let Some(sm) = self.smoke.as_mut() {
+                sm.note(format!("log cell opened: {sheet} over {cmp:?}, log kept for Ctrl+L: {back}"));
+                if !sheet.contains("sample-cd") || cmp.as_deref() != Some("sample-set-rev1.pdf") || !back {
+                    sm.note("ERROR: the log cell did not open M-301 over its DD version");
                 }
             }
         }
@@ -920,6 +933,45 @@ impl App {
                     }
                 }
                 self.read_issue_sheets(id);
+            }
+            "37-sheet-log" => {
+                self.settings.panel_open = false;
+                self.apply_fit(self.fit);
+                self.toggle_sheet_log();
+                let Some(p) = &self.project else { return };
+                let log = crate::sheetlog::build(&p.data);
+                let rows: Vec<String> = log.rows.iter().map(|r| format!("{}: {}", r.number, r.cells.iter().map(|c| { let t = c.text(); if t.is_empty() { "-".to_string() } else { t } }).collect::<Vec<_>>().join(" | "))).collect();
+                let cell = |n: &str, k: usize| log.rows.iter().find(|r| r.number == n).and_then(|r| r.cells.get(k).cloned());
+                // Columns: DD, Bulletin 1, 100% CD, Delta 1.
+                let ok = log.issues.len() == 4
+                    && cell("A-102", 1) == Some(crate::sheetlog::Cell::New)
+                    && cell("A-102", 2) == Some(crate::sheetlog::Cell::Removed)
+                    && matches!(cell("M-301", 2), Some(crate::sheetlog::Cell::Changed { unclouded: 1, .. }))
+                    && matches!(cell("S-201", 2), Some(crate::sheetlog::Cell::Changed { ref deltas, .. }) if deltas == &vec!["2".to_string()])
+                    && cell("G-002", 3) == Some(crate::sheetlog::Cell::New);
+                let out = p.folder().join("sheet log.xlsx");
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("sheet log: {} sheets x {} issues", log.rows.len(), log.issues.len()));
+                    for r in rows {
+                        sm.note(format!("  {r}"));
+                    }
+                    if !ok {
+                        sm.note("ERROR: the sheet log is not as expected");
+                    }
+                }
+                self.export_sheet_log(out.clone());
+                let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("sheet log workbook: {size} bytes"));
+                    if size < 1000 {
+                        sm.note("ERROR: the sheet log workbook was not written");
+                    }
+                }
+            }
+            "38-log-cell" => {
+                // Click M-301 in the 100% CD column: it opens over the DD version.
+                let Some((row, col)) = self.project.as_ref().map(|p| crate::sheetlog::build(&p.data)).and_then(|log| Some((log.rows.iter().position(|r| r.number == "M-301")?, 2))) else { return };
+                self.open_log_cell(row, col);
             }
             "29-report-jump" => {
                 // Click the first changed sheet of the CD set's report.

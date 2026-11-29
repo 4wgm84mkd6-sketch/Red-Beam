@@ -50,6 +50,8 @@ pub enum ExportKind {
     IssueReport(u64),
     /// Cost of change of a project issue (Excel).
     CostOfChange(u64),
+    /// The project's sheet log (Excel).
+    SheetLog,
 }
 
 /// Parse a typed price: `3.25`, `$3.25`, `1,250` (blank clears).
@@ -659,6 +661,7 @@ impl App {
             || self.toolbar_rects().iter().any(|r| r.contains_pt(x, y))
             || self.qty_panel_rect().is_some_and(|r| r.contains_pt(x, y))
             || self.history_rect().is_some_and(|r| r.contains_pt(x, y))
+            || self.over_sheet_log(x, y)
     }
 
     /// What a toolbar button does, with its shortcut.
@@ -1459,6 +1462,7 @@ impl App {
             ExportKind::MarkupsExcel | ExportKind::MarkupsCsv | ExportKind::MarkupsPdf => self.export_markup_report(kind, path),
             ExportKind::IssueReport(id) => self.export_issue_report(id, path),
             ExportKind::CostOfChange(id) => self.export_cost_of_change(id, path),
+            ExportKind::SheetLog => self.export_sheet_log(path),
             ExportKind::Csv => self.export_csv(path),
             ExportKind::Excel => {
                 let title = self
@@ -1508,6 +1512,7 @@ impl App {
             ExportKind::MarkupsExcel => format!("{stem} markups.xlsx"),
             ExportKind::MarkupsCsv => format!("{stem} markups.csv"),
             ExportKind::MarkupsPdf => format!("{stem} markups.pdf"),
+            ExportKind::SheetLog => format!("{} sheet log.xlsx", self.project.as_ref().map(|p| p.data.name.clone()).unwrap_or_default()),
             ExportKind::CostOfChange(id) => {
                 let p = self.project.as_ref();
                 let iss = p.and_then(|p| p.data.issue(id)).map(|i| i.name.clone()).unwrap_or_default();
@@ -2160,6 +2165,7 @@ impl App {
                 self.set_tool(Tool::Select);
             }
             _ if ctrl_key(b'H') => self.toggle_history(),
+            _ if ctrl_key(b'L') => self.sheet_log_key(),
             _ if self.markup_mode && self.markup_key(vk) => {}
             VK_DELETE => self.delete_selected(),
             VK_ESCAPE if !self.pending_pts.is_empty() => {
