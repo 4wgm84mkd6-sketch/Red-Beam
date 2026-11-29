@@ -491,6 +491,8 @@ fn markup_from(r: &RawAnnot, now: u64) -> Option<Markup> {
         text_color,
         fill: if r.subtype == FREETEXT && r.color.is_none() { Some(NO_FILL) } else { fill },
         source: None,
+        checked: false,
+        replies: Vec::new(),
     })
 }
 

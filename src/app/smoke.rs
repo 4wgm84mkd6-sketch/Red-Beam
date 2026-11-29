@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 24] = [
+const STEPS: [&str; 25] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -43,6 +43,7 @@ const STEPS: [&str; 24] = [
     "22-measure-results",
     "23-custom-columns",
     "24-excel-link",
+    "25-markups-list",
 ];
 
 pub struct Smoke {
@@ -510,6 +511,42 @@ impl App {
                     return;
                 }
                 self.link_workbook(path);
+            }
+            "25-markups-list" => {
+                // Markups tab: a reply and a checkmark on the callout,
+                // filtered to callouts, then the three report formats.
+                self.show_qty = false;
+                self.settings.panel_open = true;
+                self.settings.panel_tab = PanelTab::Markups;
+                self.apply_fit(self.fit);
+                let Some((id, sheet)) = self.takeoff.markups.iter().find(|m| m.kind == MKind::Callout).map(|m| (m.id, m.sheet)) else {
+                    if let Some(sm) = self.smoke.as_mut() {
+                        sm.note("ERROR: no callout to reply to");
+                    }
+                    return;
+                };
+                self.go_to_markup(id, sheet);
+                self.add_reply(id, "Blocking added per ASI-3.".into());
+                if let Some(m) = self.takeoff.markups.iter_mut().find(|m| m.id == id) {
+                    m.checked = true;
+                }
+                self.markup_filter.kind = Some(MKind::Callout);
+                let shown = self.filtered_markups().len();
+                let Some(out) = self.smoke.as_ref().map(|s| s.out.clone()) else { return };
+                for (kind, file) in [
+                    (super::tools::ExportKind::MarkupsPdf, "markups.pdf"),
+                    (super::tools::ExportKind::MarkupsExcel, "markups.xlsx"),
+                    (super::tools::ExportKind::MarkupsCsv, "markups.csv"),
+                ] {
+                    self.export_markup_report(kind, out.join(file));
+                }
+                let csv = std::fs::read_to_string(out.join("markups.csv")).unwrap_or_default();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("callouts shown: {shown}; report: {}", csv.replace('\n', " / ")));
+                    if !csv.contains("ASI-3") {
+                        sm.note("ERROR: the reply is missing from the markups report");
+                    }
+                }
             }
             _ => {}
         }

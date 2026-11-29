@@ -241,6 +241,7 @@ pub struct Lib {
     page_remove_object: unsafe extern "system" fn(Page, Obj) -> c_int,
     form_remove_object: unsafe extern "system" fn(Obj, Obj) -> c_int,
     obj_get_dash_count: unsafe extern "system" fn(Obj) -> c_int,
+    page_new: unsafe extern "system" fn(Doc, c_int, f64, f64) -> Page,
 }
 unsafe impl Send for Lib {}
 unsafe impl Sync for Lib {}
@@ -383,6 +384,7 @@ fn load_lib() -> Result<Lib, String> {
             page_remove_object: sym!("FPDFPage_RemoveObject"),
             form_remove_object: sym!("FPDFFormObj_RemoveObject"),
             obj_get_dash_count: sym!("FPDFPageObj_GetDashCount"),
+            page_new: sym!("FPDFPage_New"),
         };
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         (lib.init_library)();
@@ -813,6 +815,87 @@ pub fn read_annots(path: &Path) -> Result<Vec<crate::import::RawAnnot>, String> 
             (lib.close_page)(p);
         }
         (lib.close_document)(doc);
+    }
+    Ok(out)
+}
+
+/// A simple tabular report as a new PDF (landscape Letter): a title,
+/// then `rows` (the first is the header) in columns `widths` points wide.
+/// Long cells are cut to fit.
+pub fn table_pdf(title: &str, subtitle: &str, rows: &[Vec<String>], widths: &[f32]) -> Result<Vec<u8>, String> {
+    let lib = lib()?;
+    let (pw, ph) = (792.0f32, 612.0f32);
+    let (margin, line) = (36.0f32, 13.0f32);
+    let mut out = Vec::new();
+    let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    unsafe {
+        let doc = (lib.create_new_document)();
+        if doc.is_null() {
+            return Err("PDFium could not create a document".into());
+        }
+        let text = |p: Page, x: f32, y: f32, size: f32, bold: bool, t: &str| {
+            if t.is_empty() {
+                return;
+            }
+            let font: &[u8] = if bold { b"Helvetica-Bold\0" } else { b"Helvetica\0" };
+            let obj = (lib.new_text_obj)(doc, font.as_ptr() as *const c_char, size);
+            if obj.is_null() {
+                return;
+            }
+            let w = utf16z(t);
+            (lib.text_set_text)(obj, w.as_ptr());
+            (lib.obj_transform)(obj, 1.0, 0.0, 0.0, 1.0, x as f64, y as f64);
+            (lib.page_insert_object)(p, obj);
+        };
+        // Cut a cell to its column (Helvetica averages ~0.5 em).
+        let fit = |t: &str, w: f32, size: f32| -> String {
+            let max = ((w - 4.0) / (size * 0.5)).max(1.0) as usize;
+            let one = t.replace(['\n', '\r'], " ");
+            if one.chars().count() <= max {
+                one
+            } else {
+                one.chars().take(max.saturating_sub(1)).collect::<String>() + "\u{2026}"
+            }
+        };
+        let per_page = ((ph - 2.0 * margin - 40.0) / line) as usize - 1;
+        let body = &rows[1.min(rows.len())..];
+        let pages = body.len().div_ceil(per_page.max(1)).max(1);
+        for pi in 0..pages {
+            let p = (lib.page_new)(doc, pi as c_int, pw as f64, ph as f64);
+            if p.is_null() {
+                continue;
+            }
+            let mut y = ph - margin - 14.0;
+            text(p, margin, y, 14.0, true, title);
+            text(p, pw - margin - 120.0, y, 9.0, false, &format!("page {} of {pages}", pi + 1));
+            y -= 14.0;
+            text(p, margin, y, 9.0, false, subtitle);
+            y -= 18.0;
+            let row_out = |cells: &[String], bold: bool, y: f32| {
+                let mut x = margin;
+                for (i, c) in cells.iter().enumerate() {
+                    let w = widths.get(i).copied().unwrap_or(80.0);
+                    text(p, x, y, 8.5, bold, &fit(c, w, 8.5));
+                    x += w;
+                }
+            };
+            if let Some(h) = rows.first() {
+                row_out(h, true, y);
+                y -= line;
+            }
+            for r in body.iter().skip(pi * per_page).take(per_page) {
+                row_out(r, false, y);
+                y -= line;
+            }
+            (lib.page_generate_content)(p);
+            (lib.close_page)(p);
+        }
+        let mut fw = FileWrite { version: 1, write_block, out: &mut out };
+        let ok = (lib.save_as_copy)(doc, &mut fw, 2);
+        (lib.close_document)(doc);
+        if ok == 0 {
+            return Err("PDFium could not save the report".into());
+        }
     }
     Ok(out)
 }

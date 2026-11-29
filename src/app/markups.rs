@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows_numerics::Vector2;
 
 use super::tools::{item, sep, submenu, EditDrag, MenuItem, MenuKind, Prompt, PromptFor, TBtn, Tool, Undo};
-use super::{d2r, rgb, App, TEXT, TEXT_DIM, WM_APP_BG};
+use super::{d2r, rgb, App, WM_APP_BG};
 use crate::markup::{MKind, Markup, Prim, Status, COLORS, STAMPS};
 use crate::pdfium::AnnotSpec;
 use crate::takeoff::{self, Kind};
@@ -141,6 +141,8 @@ impl App {
             text_color: self.settings.markup_text_color.filter(|_| kind.has_text()),
             fill: self.settings.markup_fill.filter(|_| matches!(kind, MKind::Text | MKind::Callout)),
             source: None,
+            checked: false,
+            replies: Vec::new(),
         });
         self.undo.push(Undo::MarkupAdded(id));
         self.set_sel_markup(Some(id));
@@ -459,6 +461,7 @@ impl App {
                     v.push(submenu("Font size", fonts(CMD_FONT, m.font)));
                     v.push(item(CMD_EDIT_TEXT, "Edit text\u{2026}\tdouble-click", false));
                 }
+                v.push(super::App::reply_menu_item());
                 v.push(sep());
                 v.push(item(CMD_M_DUPLICATE, "Duplicate\tCtrl+D", false));
                 v.push(item(CMD_M_DELETE, "Delete\tDel", false));
@@ -507,6 +510,7 @@ impl App {
             MenuKind::MarkupContext { id } => {
                 let Some(before) = self.markup(id).cloned() else { return true };
                 match cmd {
+                    c if Self::is_reply_cmd(c) => self.ask_reply(id),
                     CMD_EDIT_TEXT => self.ask_markup_text(id),
                     CMD_M_DUPLICATE => {
                         self.set_sel_markup(Some(id));
@@ -666,6 +670,8 @@ impl App {
             text_color: None,
             fill: None,
             source: None,
+            checked: false,
+            replies: Vec::new(),
         };
         if let Some(d) = &self.mdraft {
             let (a, b) = (d.start, d.cur);
@@ -691,90 +697,6 @@ impl App {
     }
 
     // -------------------------------------------------- Markups list (panel)
-
-    /// Rows of the Markups tab: (markup id or header sheet, rect).
-    pub(super) fn markup_rows(&self, c: &RectF, scroll: f32) -> (Vec<(Option<u64>, u32, RectF)>, f32) {
-        let s = self.s();
-        let mut y = c.t + 8.0 * s - scroll;
-        let mut rows = Vec::new();
-        let mut list: Vec<&Markup> = self.takeoff.markups.iter().collect();
-        list.sort_by_key(|m| (m.sheet, m.created, m.id));
-        let mut last_sheet = None;
-        for m in list {
-            if last_sheet != Some(m.sheet) {
-                rows.push((None, m.sheet, RectF::new(c.l + 8.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
-                y += 24.0 * s;
-                last_sheet = Some(m.sheet);
-            }
-            rows.push((Some(m.id), m.sheet, RectF::new(c.l + 6.0 * s, y, c.r - 6.0 * s, y + 40.0 * s)));
-            y += 44.0 * s;
-        }
-        (rows, y + scroll - c.t + 20.0 * s)
-    }
-
-    pub(super) fn paint_markups_tab(&self, c: &RectF, scroll: f32) {
-        let s = self.s();
-        let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
-        let (rows, _) = self.markup_rows(c, scroll);
-        if rows.is_empty() {
-            self.text(
-                "No markups yet. Switch the toolbar to Markup (M) and draw clouds, text, callouts, arrows or stamps.",
-                &self.fonts.perf,
-                &RectF::new(c.l + 12.0 * s, c.t + 12.0 * s, c.r - 8.0 * s, c.t + 80.0 * s),
-                TEXT_DIM,
-            );
-            return;
-        }
-        for (id, sheet, r) in rows {
-            if r.b < c.t || r.t > c.b {
-                continue;
-            }
-            let Some(id) = id else {
-                self.text(&format!("SHEET {}", sheet + 1), &self.fonts.ui, &r, TEXT_DIM);
-                continue;
-            };
-            let Some(m) = self.markup(id) else { continue };
-            let selected = self.selected_markup == Some(id);
-            let hover = self.over_panel(mx, my) && r.contains_pt(mx, my);
-            if selected || hover {
-                self.fill(&r, if selected { 0x3d2a2a } else { 0x33373d }, 1.0);
-            }
-            self.fill(&RectF::new(r.l + 6.0 * s, r.t + 8.0 * s, r.l + 16.0 * s, r.t + 18.0 * s), m.color, 1.0);
-            self.text(&m.summary(), &self.fonts.ui, &RectF::new(r.l + 24.0 * s, r.t + 1.0 * s, r.r - 84.0 * s, r.t + 21.0 * s), TEXT);
-            let sub = if m.author.is_empty() { m.kind.name().to_string() } else { format!("{} \u{00B7} {}", m.kind.name(), m.author) };
-            self.text(&sub, &self.fonts.small, &RectF::new(r.l + 24.0 * s, r.t + 20.0 * s, r.r - 84.0 * s, r.b - 2.0 * s), TEXT_DIM);
-            if m.status != Status::None {
-                let chip = RectF::new(r.r - 80.0 * s, r.t + 9.0 * s, r.r - 4.0 * s, r.b - 9.0 * s);
-                let color = match m.status {
-                    Status::Accepted | Status::Completed => 0x2e7d32,
-                    Status::Rejected => 0xc62828,
-                    _ => 0xf57c00,
-                };
-                self.fill(&chip, color, 1.0);
-                self.text(m.status.name(), &self.fonts.label, &chip, 0xffffff);
-            }
-        }
-    }
-
-    /// Click in the Markups tab: go to the markup and select it.
-    pub(super) fn markups_tab_click(&mut self, c: &RectF, scroll: f32, x: f32, y: f32) {
-        let Some((Some(id), sheet, _)) = self.markup_rows(c, scroll).0.into_iter().find(|(id, _, r)| id.is_some() && r.contains_pt(x, y)) else {
-            return;
-        };
-        self.go_to_page(sheet as i64);
-        let Some(b) = self.markup(id).map(|m| m.bounds()) else { return };
-        self.set_sel_markup(Some(id));
-        self.selected = None;
-        // Centre the markup without changing the zoom (unless it's off-screen-large).
-        let (cw, ch) = self.canvas();
-        let (left, top) = (self.left_inset(), self.top_inset());
-        let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
-        let z = self.view.zoom.min((cw - left) * 0.8 / (b[2] - b[0]).max(1.0)).min((ch - top) * 0.8 / (b[3] - b[1]).max(1.0));
-        self.view = crate::view::View { zoom: z, ox: left + (cw - left) / 2.0 - cx * z, oy: top + (ch - top) / 2.0 - cy * z };
-        self.fit = crate::view::FitMode::None;
-        self.view_changed();
-        self.update_jobs(true);
-    }
 
     // ---------------------------------------------------------- PDF export
 

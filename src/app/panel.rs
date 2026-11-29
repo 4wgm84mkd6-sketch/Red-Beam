@@ -56,6 +56,11 @@ pub struct FileRow {
     pub star: RectF,
 }
 
+/// Index of the Markups tab's scroll position.
+pub(super) fn markups_tab_index() -> usize {
+    2
+}
+
 impl App {
     // ------------------------------------------------------------ layout
 

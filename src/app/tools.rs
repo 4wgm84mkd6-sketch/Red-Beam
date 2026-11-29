@@ -43,6 +43,9 @@ impl PriceKind {
 pub enum ExportKind {
     Excel,
     Csv,
+    MarkupsExcel,
+    MarkupsCsv,
+    MarkupsPdf,
 }
 
 /// Parse a typed price: `3.25`, `$3.25`, `1,250` (blank clears).
@@ -154,6 +157,8 @@ pub enum MenuKind {
     FmtStatus,
     PdfLayers,
     MoreTools,
+    /// A filter chip of the Markups list.
+    MarkupList(super::markuplist::Chip),
     /// Right-click on a measurement: maybe on one of its points
     /// (ring 0 = outline, ring k = cut-out k-1) or inside a cut-out.
     Context { id: u64, vertex: Option<(usize, usize)>, hole: Option<usize> },
@@ -185,6 +190,8 @@ pub enum PromptFor {
     Columns,
     /// Inputs of group `i` for custom columns.
     GroupInputs(usize),
+    /// Reply to markup `id`.
+    Reply { id: u64 },
     /// Password for a protected PDF (open it, or compare against it).
     Password { path: std::path::PathBuf, compare: bool },
 }
@@ -731,6 +738,9 @@ impl App {
         if kind == MenuKind::PdfLayers {
             return self.layer_menu_items();
         }
+        if let MenuKind::MarkupList(chip) = kind {
+            return self.markup_list_menu_items(chip);
+        }
         if kind == MenuKind::MoreTools {
             return vec![
                 item(CMD_MORE, "Rectangle area: two corners\tR", self.tool == Tool::RectArea),
@@ -872,7 +882,8 @@ impl App {
             | MenuKind::FmtWidth
             | MenuKind::FmtStatus
             | MenuKind::PdfLayers
-            | MenuKind::MoreTools => {
+            | MenuKind::MoreTools
+            | MenuKind::MarkupList(_) => {
                 Vec::new()
             }
             MenuKind::Context { id, vertex, hole } => {
@@ -965,6 +976,10 @@ impl App {
         }
         if kind == MenuKind::PdfLayers {
             self.layer_menu_result(cmd);
+            return;
+        }
+        if let MenuKind::MarkupList(chip) = kind {
+            self.markup_list_menu_result(chip, cmd);
             return;
         }
         if kind == MenuKind::MoreTools {
@@ -1063,7 +1078,8 @@ impl App {
             | MenuKind::FmtWidth
             | MenuKind::FmtStatus
             | MenuKind::PdfLayers
-            | MenuKind::MoreTools => {}
+            | MenuKind::MoreTools
+            | MenuKind::MarkupList(_) => {}
         }
         self.invalidate();
     }
@@ -1300,6 +1316,7 @@ impl App {
     /// Write the takeoff in the chosen format.
     pub fn export(&mut self, kind: ExportKind, path: PathBuf) {
         match kind {
+            ExportKind::MarkupsExcel | ExportKind::MarkupsCsv | ExportKind::MarkupsPdf => self.export_markup_report(kind, path),
             ExportKind::Csv => self.export_csv(path),
             ExportKind::Excel => {
                 let title = self
@@ -1346,6 +1363,9 @@ impl App {
         match kind {
             ExportKind::Excel => format!("{stem} takeoff.xlsx"),
             ExportKind::Csv => format!("{stem} takeoff.csv"),
+            ExportKind::MarkupsExcel => format!("{stem} markups.xlsx"),
+            ExportKind::MarkupsCsv => format!("{stem} markups.csv"),
+            ExportKind::MarkupsPdf => format!("{stem} markups.pdf"),
         }
     }
 
@@ -1926,7 +1946,7 @@ impl App {
     /// Keyboard for takeoffs. Returns true if handled.
     pub(super) fn tools_key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
         if self.prompt.is_some() {
-            let multiline = matches!(self.prompt.as_ref().map(|p| &p.purpose), Some(PromptFor::MarkupText { .. } | PromptFor::Columns));
+            let multiline = matches!(self.prompt.as_ref().map(|p| &p.purpose), Some(PromptFor::MarkupText { .. } | PromptFor::Columns | PromptFor::Reply { .. }));
             let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             match vk {
                 VK_RETURN if multiline && shift => {
@@ -2035,7 +2055,7 @@ impl App {
     pub(super) fn tools_char(&mut self, c: char) -> bool {
         let Some(p) = self.prompt.as_mut() else { return false };
         let max = match p.purpose {
-            PromptFor::MarkupText { .. } | PromptFor::Columns => 4000,
+            PromptFor::MarkupText { .. } | PromptFor::Columns | PromptFor::Reply { .. } => 4000,
             PromptFor::GroupInputs(_) => 400,
             _ => 40,
         };
@@ -2186,6 +2206,7 @@ impl App {
                 }
             }
             PromptFor::MarkupText { id } => self.set_markup_text(id, p.text.clone()),
+            PromptFor::Reply { id } => self.add_reply(id, p.text.clone()),
             PromptFor::Columns => {
                 let mut cols = Vec::new();
                 let mut errors = Vec::new();
@@ -2766,7 +2787,7 @@ impl App {
             let (cw, ch) = self.canvas();
             // Centre in the area right of the side panel.
             let (l0, cw) = (self.left_inset(), cw - self.left_inset());
-            let multiline = matches!(p.purpose, PromptFor::MarkupText { .. } | PromptFor::Columns);
+            let multiline = matches!(p.purpose, PromptFor::MarkupText { .. } | PromptFor::Columns | PromptFor::Reply { .. });
             let field_h = if multiline { 150.0 } else { 34.0 };
             let (w, h) = (if multiline { 600.0 } else { 460.0 } * s, (96.0 + field_h) * s);
             let w = w.min(cw - 16.0 * s);

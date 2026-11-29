@@ -112,7 +112,11 @@ Click **Markup** at the left of the toolbar, or press `M`, to switch to the mark
   * **Shortcuts** with text selected: **Ctrl+B** bold, **Ctrl+I** italic, **Ctrl+[** / **Ctrl+]** smaller / bigger.
 * **Text:** text boxes and callouts take long text (up to 4,000 characters). **Shift+Enter** starts a new line and **Ctrl+V** pastes. The box wraps the text; drag its corners to resize it.
 * With **Select**, you can drag markups to move them and drag their handles to resize. Double-click a text markup to edit it. Right-click a markup for its **status** (Open / Accepted / Rejected / Completed), colour, width, font size, duplicate and delete. **Ctrl+D** duplicates, **Del** deletes, and **Ctrl+Z** undoes.
-* The **Markups** tab in the side panel lists every markup by sheet, with author and status. Click one to jump to it.
+* The **Markups** tab in the side panel lists every markup (Bluebeam's Markups List). Click one to jump to it.
+  * **Filters:** *All sheets / This sheet*, *Status* (or *Hide checked*), *Author*, *Type*, and *Sort* (by sheet, newest, status or author).
+  * **Checkmarks:** tick a markup off with the box at its left.
+  * **Replies:** select a markup to see its thread, then **Reply…**, or right-click a markup on the drawing → **Reply…**. Replies keep their author and date.
+  * **Report ▾:** a summary of the markups as filtered, as Excel (with filters), CSV or a printable PDF. It includes sheet, type, text, author, date, status, checked and replies.
 * Markups save automatically with the takeoff file next to the PDF.
 * **Save PDF ▾:**
   * **Save a copy with markups** (optionally with takeoffs too) writes a new PDF with everything as real PDF annotations, each carrying its own appearance. They show in Bluebeam, Acrobat, Edge and Chrome, and can still be moved there.
@@ -329,6 +333,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/formula.rs` | Custom column formulas: parse, evaluate, translate to Excel (unit-tested) |
 | `src/xlsxlink.rs` | Live estimate link: updates an existing .xlsx in place (Red-Beam sheet, RB_ named cells) (unit-tested) |
 | `src/app/link.rs` | Export menu link, quantities table and named values |
+| `src/app/markuplist.rs` | Markups list: filters, checkmarks, replies, summary reports |
 | `src/app/tabs.rs` | Document tabs (park and restore per-document state), tab strip |
 | `src/app/find.rs` | Find / Go to sheet UI, highlighted hits, clickable sheet links |
 | `src/snap.rs` | Snap index over a sheet's line work: nearest corner, else nearest point on a line (unit-tested) |

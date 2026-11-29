@@ -23,6 +23,7 @@ mod find;
 mod format;
 mod importer;
 mod link;
+mod markuplist;
 mod markups;
 mod panel;
 mod session;
@@ -371,6 +372,8 @@ pub struct App {
     pub pending_install: bool,
     /// Export > Link a workbook was clicked (file dialog).
     pub pending_link_pick: bool,
+    /// What the Markups list shows.
+    markup_filter: markuplist::MarkupFilter,
     mdraft: Option<markups::MDraft>,
     /// Where a stamp goes once picked from the menu.
     stamp_at: Option<[f32; 2]>,
@@ -744,6 +747,7 @@ impl App {
             pw_retry: None,
             pending_install: false,
             pending_link_pick: false,
+            markup_filter: Default::default(),
             mdraft: None,
             stamp_at: None,
             bg_tx,
