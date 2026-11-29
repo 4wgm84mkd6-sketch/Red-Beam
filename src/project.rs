@@ -120,6 +120,20 @@ pub struct ChangeBox {
     pub rect: [f32; 4],
     pub added: u32,
     pub removed: u32,
+    /// Inside a revision cloud (`None`: the sheet has no clouds).
+    #[serde(default)]
+    pub clouded: Option<bool>,
+    /// At the same spot on most sheets of the issue: the title block's
+    /// date or revision field, not a design change.
+    #[serde(default)]
+    pub title_block: bool,
+}
+
+impl ChangeBox {
+    /// A design change outside every cloud.
+    pub fn unclouded(&self) -> bool {
+        !self.title_block && self.clouded != Some(true)
+    }
 }
 
 /// One sheet compared with its version in the issue before.
@@ -131,6 +145,26 @@ pub struct SheetDiff {
     /// with the new one.
     pub shift: (f32, f32),
     pub changes: Vec<ChangeBox>,
+    /// Revision clouds on the new sheet.
+    #[serde(default)]
+    pub clouds: Vec<crate::clouds::Cloud>,
+    /// Clouds new in this issue with no change inside.
+    #[serde(default)]
+    pub empty_clouds: Vec<[f32; 4]>,
+}
+
+impl SheetDiff {
+    /// Design changes (title block fields left out).
+    pub fn design_changes(&self) -> impl Iterator<Item = &ChangeBox> {
+        self.changes.iter().filter(|c| !c.title_block)
+    }
+    /// Delta numbers of the clouds on this sheet.
+    pub fn deltas(&self) -> Vec<String> {
+        let mut v: Vec<String> = self.clouds.iter().filter_map(|c| c.tag.clone()).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
 }
 
 /// Every matched sheet of an issue compared with the issue before.
@@ -145,11 +179,31 @@ pub struct IssueReport {
 }
 
 impl IssueReport {
+    /// Sheets with a design change or an empty cloud.
     pub fn changed(&self) -> impl Iterator<Item = &SheetDiff> {
-        self.sheets.iter().filter(|s| !s.changes.is_empty())
+        self.sheets.iter().filter(|s| s.design_changes().next().is_some() || !s.empty_clouds.is_empty())
     }
     pub fn change_count(&self) -> usize {
-        self.sheets.iter().map(|s| s.changes.len()).sum()
+        self.sheets.iter().map(|s| s.design_changes().count()).sum()
+    }
+    /// The architect clouds changes in this issue (some sheet has clouds).
+    pub fn uses_clouds(&self) -> bool {
+        self.sheets.iter().any(|s| !s.clouds.is_empty())
+    }
+    pub fn unclouded(&self) -> usize {
+        self.sheets.iter().flat_map(|s| &s.changes).filter(|c| c.unclouded()).count()
+    }
+    pub fn empty_clouds(&self) -> usize {
+        self.sheets.iter().map(|s| s.empty_clouds.len()).sum()
+    }
+    /// Mark changes at the same spot on most sheets as title block fields.
+    pub fn mark_title_blocks(&mut self) {
+        let rects: Vec<Vec<[f32; 4]>> = self.sheets.iter().map(|s| s.changes.iter().map(|c| c.rect).collect()).collect();
+        for (s, flags) in self.sheets.iter_mut().zip(crate::clouds::repeated(&rects)) {
+            for (c, f) in s.changes.iter_mut().zip(flags) {
+                c.title_block = f;
+            }
+        }
     }
 }
 

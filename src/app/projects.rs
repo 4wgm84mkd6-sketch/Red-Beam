@@ -162,20 +162,25 @@ impl App {
                     Some((r, Some((done, total)))) => format!("Comparing sheets with {}\u{2026} {done} of {total}  ({} changed so far)", prev.name, r.changed().count()),
                     Some((r, None)) => {
                         let fails = if r.failed.is_empty() { String::new() } else { format!(", {} not compared", r.failed.len()) };
-                        format!("Drawing changes since {}: {} of {} sheets, {} changes{fails}", prev.name, r.changed().count(), r.sheets.len(), r.change_count())
+                        let clouds = if r.uses_clouds() {
+                            format!("\nCloud check: {} not clouded, {} empty cloud{}", r.unclouded(), r.empty_clouds(), if r.empty_clouds() == 1 { "" } else { "s" })
+                        } else {
+                            "\nNo revision clouds found".to_string()
+                        };
+                        format!("Drawing changes since {}: {} of {} sheets, {} changes{fails}{clouds}", prev.name, r.changed().count(), r.sheets.len(), r.change_count())
                     }
                     None => format!("Drawing changes since {}: waiting\u{2026}", prev.name),
                 };
                 y += 4.0 * s;
-                rows.push((PRow::ReportHeader(line), RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + 34.0 * s)));
-                y += 38.0 * s;
+                rows.push((PRow::ReportHeader(line), RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + 46.0 * s)));
+                y += 50.0 * s;
                 if let Some((r, _)) = self.report_of(iss.id) {
                     let th = 64.0 * s;
                     for (n, d) in r.changed().enumerate() {
                         let row = RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + th + 8.0 * s);
                         // Chips for each change, right of the thumbnail.
                         let (mut cx, cy) = (row.l + 104.0 * s, row.t + 42.0 * s);
-                        for k in 0..d.changes.len().min(12) {
+                        for k in 0..d.design_changes().count().min(12) {
                             let cw = if k + 1 >= 10 { 26.0 } else { 20.0 } * s;
                             if cx + cw > row.r - 4.0 * s {
                                 break;
@@ -286,18 +291,37 @@ impl App {
                     if let Some(t) = p.thumbs.get(&(*id, d.new.key())) {
                         self.paint_thumb(t, &tr);
                     }
-                    let k = d.changes.len();
-                    let (add, rem): (u32, u32) = (d.changes.iter().map(|c| c.added).sum(), d.changes.iter().map(|c| c.removed).sum());
-                    let kind = match (add > 0, rem > 0) {
-                        (true, false) => "added work",
-                        (false, true) => "removed work",
-                        _ => "added and removed",
+                    let k = d.design_changes().count();
+                    let (add, rem): (u32, u32) = (d.design_changes().map(|c| c.added).sum(), d.design_changes().map(|c| c.removed).sum());
+                    let mut kind = match (add > 0, rem > 0) {
+                        (true, false) => "added work".to_string(),
+                        (false, true) => "removed work".to_string(),
+                        (true, true) => "added and removed".to_string(),
+                        _ => String::new(),
                     };
+                    let uses = self.report_of(*id).is_some_and(|(rep, _)| rep.uses_clouds());
+                    let unclouded = d.changes.iter().filter(|c| c.unclouded()).count();
+                    if uses && unclouded > 0 {
+                        kind = format!("{unclouded} not clouded");
+                    }
+                    if !d.empty_clouds.is_empty() {
+                        kind = format!("{kind}{}{} empty cloud{}", if kind.is_empty() { "" } else { ", " }, d.empty_clouds.len(), if d.empty_clouds.len() == 1 { "" } else { "s" });
+                    }
+                    let deltas = d.deltas();
+                    if !deltas.is_empty() {
+                        kind = format!("\u{0394}{}  {kind}", deltas.join(","));
+                    }
                     self.text(&d.new.label(), &self.fonts.small, &RectF::new(r.l + 104.0 * s, r.t + 4.0 * s, r.r - 4.0 * s, r.t + 22.0 * s), TEXT);
                     self.text(&format!("{k} change{}  \u{00B7}  {kind}", if k == 1 { "" } else { "s" }), &self.fonts.small, &RectF::new(r.l + 104.0 * s, r.t + 21.0 * s, r.r - 4.0 * s, r.t + 39.0 * s), TEXT_DIM);
                 }
-                PRow::ReportChip(_, _, k) => {
-                    self.fill(r, if hover(r) { ACCENT } else { 0x4a3030 }, 1.0);
+                PRow::ReportChip(id, n, k) => {
+                    // Amber: a change outside every cloud.
+                    let warn = self
+                        .report_of(*id)
+                        .filter(|(rep, _)| rep.uses_clouds())
+                        .and_then(|(rep, _)| rep.changed().nth(*n).and_then(|d| d.design_changes().nth(*k)).map(|c| c.unclouded()))
+                        .unwrap_or(false);
+                    self.fill(r, if hover(r) { ACCENT } else if warn { 0x8a6a1a } else { 0x4a3030 }, 1.0);
                     self.text(&(k + 1).to_string(), &self.fonts.ui_center, r, TEXT);
                 }
                 PRow::ExportReport(_) => button("Export report (PDF)\u{2026}"),

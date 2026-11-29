@@ -271,6 +271,13 @@ A project keeps every issue of a job's drawings in one place: the DD set, the 10
 * numbered chips, one per change: click a chip (or the sheet) to open that sheet with the earlier version overlaid, zoomed to that change. **Change ▶ / ◀ Change** then steps through the rest.
 * **Export report (PDF)…:** every sheet of the issue with what happened to it (added, removed, renamed, drawing changed, no change), its number of changes and the alignment offset, ready to send round.
 
+**Cloud check.** Red-Beam finds the revision clouds and delta tags (triangles with the revision number) drawn on each sheet. Clouds and tags are set aside before comparing, so they don't count as changes themselves. Then it flags:
+
+* **changes with no cloud** (amber chips in the report, and a NOT CLOUDED label in the compare view). Unclouded changes are where scope surprises come from.
+* **clouds with no change:** clouds new in this issue with nothing changed inside, shown as EMPTY CLOUD.
+
+Clouds left on from earlier issues aren't reported as empty. Changes at the same spot on most sheets (the title block's date and revision fields) aren't counted as design changes. The live compare (Ctrl+K) shows the same flags whenever the new sheet has clouds. Clouds drawn as PDF markups (rather than in the drawing) aren't checked yet.
+
 The report is saved in the project file, so it is there next time without comparing again. Adding an issue between two others, re-reading one or removing one redoes the reports after it.
 
 Files inside the project folder are stored relative to it, so the whole folder can be moved or shared. The PDFs themselves are never changed.
@@ -355,6 +362,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/app/format.rs` | Format bar for selected markups, multi-selection, text shortcuts |
 | `src/app/session.rs` | Open tabs remembered for reopening after a crash or update; startup recovery prompt |
 | `src/project.rs` | Projects: issues, phases, sheet matching across issues, sheet register (unit-tested) |
+| `src/clouds.rs` | Cloud check: finds revision clouds and delta tags in vector paths, erases them before comparing, flags unclouded changes and empty clouds (unit-tested) |
 | `src/app/report.rs` | Issue report: background compare of matched sheets, thumbnails, report PDF, click-through to compare |
 | `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |
 | `src/app/smoke.rs` | CI smoke test: steps through the screens and saves screenshots |

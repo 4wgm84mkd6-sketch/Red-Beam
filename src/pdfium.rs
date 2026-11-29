@@ -81,6 +81,7 @@ const FPDF_INCREMENTAL: u32 = 1;
 const OBJ_PATH: c_int = 2;
 const OBJ_FORM: c_int = 5;
 const SEG_MOVETO: c_int = 2;
+const SEG_BEZIERTO: c_int = 1;
 /// Stop collecting beyond this many segments (the snap index caps too).
 const MAX_SEGMENTS: usize = 5_000_000;
 
@@ -1359,6 +1360,96 @@ impl Document {
 
     /// All straight segments of the page's line work in page DIPs (curves
     /// contribute their chords), for snapping. `Ok(None)` if cancelled.
+    /// Every path on a sheet with its curves kept (for finding revision
+    /// clouds and delta tags), in page units. `Ok(None)` if cancelled.
+    pub fn vector_paths(&mut self, page: u32, page_size: (f32, f32), cancel: &AtomicBool) -> Result<Option<Vec<Vec<crate::clouds::Seg>>>, String> {
+        use crate::clouds::Seg;
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let p = self.page(page)?;
+            let lib = self.lib;
+            let to_dip = page_to_dip(lib, p, page_size);
+            let mut out: Vec<Vec<Seg>> = Vec::new();
+            let mut total = 0usize;
+            let mut stack: Vec<(Obj, Affine)> =
+                (0..(lib.page_count_objects)(p)).rev().map(|i| ((lib.page_get_object)(p, i), to_dip)).collect();
+            let mut visited = 0usize;
+            while let Some((obj, parent)) = stack.pop() {
+                visited += 1;
+                if visited.is_multiple_of(4096) && cancel.load(Ordering::Relaxed) {
+                    return Ok(None);
+                }
+                if obj.is_null() || total >= MAX_SEGMENTS {
+                    continue;
+                }
+                let mut m = FsMatrix { a: 1.0, d: 1.0, ..Default::default() };
+                (lib.obj_get_matrix)(obj, &mut m);
+                let mm = Affine([m.a, m.b, m.c, m.d, m.e, m.f]).then(parent);
+                match (lib.obj_get_type)(obj) {
+                    OBJ_PATH => {
+                        let mut segs = Vec::new();
+                        let (mut prev, mut start): (Option<[f32; 2]>, Option<[f32; 2]>) = (None, None);
+                        let mut ctrl: Vec<[f32; 2]> = Vec::new();
+                        for i in 0..(lib.path_count_segments)(obj) {
+                            let seg = (lib.path_get_segment)(obj, i);
+                            let (mut x, mut y) = (0f32, 0f32);
+                            if seg.is_null() || (lib.seg_get_point)(seg, &mut x, &mut y) == 0 {
+                                continue;
+                            }
+                            let q = mm.apply(x, y);
+                            match (lib.seg_get_type)(seg) {
+                                SEG_MOVETO => {
+                                    // A new subpath is a new shape.
+                                    if !segs.is_empty() {
+                                        total += segs.len();
+                                        out.push(std::mem::take(&mut segs));
+                                    }
+                                    start = Some(q);
+                                    ctrl.clear();
+                                }
+                                SEG_BEZIERTO => {
+                                    ctrl.push(q);
+                                    if ctrl.len() == 3 {
+                                        if let Some(a) = prev {
+                                            segs.push(Seg::Curve(a, ctrl[0], ctrl[1], ctrl[2]));
+                                        }
+                                        ctrl.clear();
+                                    } else {
+                                        continue; // control point: not the current point yet
+                                    }
+                                }
+                                _ => {
+                                    if let Some(a) = prev {
+                                        segs.push(Seg::Line(a, q));
+                                    }
+                                }
+                            }
+                            if (lib.seg_get_close)(seg) != 0 {
+                                if let Some(s0) = start {
+                                    if (q[0] - s0[0]).abs() + (q[1] - s0[1]).abs() > 0.01 {
+                                        segs.push(Seg::Line(q, s0));
+                                    }
+                                }
+                            }
+                            prev = Some(q);
+                        }
+                        if !segs.is_empty() {
+                            total += segs.len();
+                            out.push(segs);
+                        }
+                    }
+                    OBJ_FORM => {
+                        for i in (0..(lib.form_count_objects)(obj).max(0) as u32).rev() {
+                            stack.push(((lib.form_get_object)(obj, i), mm));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Ok(Some(out))
+        }
+    }
+
     pub fn line_work(&mut self, page: u32, page_size: (f32, f32), cancel: &AtomicBool) -> Result<Option<LineWork>, String> {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {

@@ -117,7 +117,35 @@ def sheet(num, title, idx, rev):
     return c
 
 
-def build(rev, sheets=None, name=None, shift=(0, 0)):
+
+def cloud(x0, y0, x1, y1, arc=18.0):
+    """A revision cloud as Revit draws it: arcs bulging outward around a box."""
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    out = f"1.2 w {x0:.1f} {y0:.1f} m\n"
+    for (ax, ay), (bx, by) in zip(corners, corners[1:]):
+        n = max(1, round(math.hypot(bx - ax, by - ay) / arc))
+        for k in range(n):
+            px, py = ax + (bx - ax) * k / n, ay + (by - ay) * k / n
+            qx, qy = ax + (bx - ax) * (k + 1) / n, ay + (by - ay) * (k + 1) / n
+            dx, dy = qx - px, qy - py
+            ln = math.hypot(dx, dy)
+            nx, ny = dy / ln, -dx / ln
+            mx, my = (px + qx) / 2, (py + qy) / 2
+            if (mx + nx - cx) ** 2 + (my + ny - cy) ** 2 < (mx - cx) ** 2 + (my - cy) ** 2:
+                nx, ny = -nx, -ny
+            h = ln * 0.55
+            out += f"{px + nx * h:.1f} {py + ny * h:.1f} {qx + nx * h:.1f} {qy + ny * h:.1f} {qx:.1f} {qy:.1f} c\n"
+    return out + "S\n"
+
+
+def delta(x, y, n, size=30):
+    """A delta tag: a triangle with the revision number in it."""
+    return (f"1.2 w {x:.1f} {y:.1f} m {x + size:.1f} {y:.1f} l {x + size / 2:.1f} {y + size * 0.87:.1f} l h S\n"
+            + text(x + size / 2 - 4, y + 6, 14, str(n), True))
+
+
+def build(rev, sheets=None, name=None, shift=(0, 0), extra=None):
     sheets = sheets or SHEETS
     objs = []
 
@@ -135,6 +163,8 @@ def build(rev, sheets=None, name=None, shift=(0, 0)):
         # Same drawing as that number in the full set (the cover is index 0).
         idx = next((k for k, (n, _) in enumerate(SHEETS) if n == num), max(i, 1))
         body = sheet(num, title, idx, rev)
+        if extra and num in extra:
+            body += extra[num]
         if shift != (0, 0):
             # Re-plotted: the whole drawing sits elsewhere on the paper.
             body = f"q 1 0 0 1 {shift[0]} {shift[1]} cm\n" + body + "Q\n"
@@ -182,6 +212,11 @@ def build(rev, sheets=None, name=None, shift=(0, 0)):
 for r in (2, 1):
     build(r)
 # A partial issue for the project register: one sheet renamed, one new.
+# The CD set as issued: S-201's change is clouded (delta 2) and an empty
+# cloud sits elsewhere on it; M-301's change is left unclouded.
+build(2, None, "sample-cd.pdf", extra={
+    "S-201": cloud(470, 150, 860, 255) + delta(866, 256, 2) + cloud(1200, 1300, 1400, 1420) + delta(1406, 1421, 2),
+})
 # Plotted 30 pt right and 20 pt lower, to test automatic alignment.
 build(2, [("A-101", "FIRST FLOOR PLAN - REVISED"), ("A-102", "SECOND FLOOR PLAN")], "sample-bulletin.pdf", (30, -20))
 

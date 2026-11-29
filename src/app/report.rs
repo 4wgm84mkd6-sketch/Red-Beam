@@ -21,8 +21,6 @@ use crate::settings::same_path;
 use crate::view::RectF;
 use crate::worker::{Change, Job, JobKind};
 
-/// Long edge of the renders that are compared (as in the live compare).
-const DIFF_PX: f32 = 2500.0;
 /// Long edge of report thumbnails.
 const THUMB_PX: f32 = 240.0;
 
@@ -73,6 +71,7 @@ pub struct ReportJump {
     pub old_page: u32,
     pub shift: (f32, f32),
     pub changes: Vec<Change>,
+    pub empty: Vec<RectF>,
     pub ix: usize,
 }
 
@@ -124,7 +123,7 @@ impl App {
                 } else {
                     match compare(&mut docs, &folder, &old, &new, &cancel) {
                         Ok(diff) => {
-                            let thumb = if diff.changes.is_empty() { None } else { thumbnail(&mut docs, &folder, &diff, &cancel).ok().map(|t| (new.key(), t)) };
+                            let thumb = if diff.design_changes().next().is_none() && diff.empty_clouds.is_empty() { None } else { thumbnail(&mut docs, &folder, &diff, &cancel).ok().map(|t| (new.key(), t)) };
                             ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: Some(Box::new(diff)), failed: None, thumb, done: i + 1, total }
                         }
                         Err(e) => ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: None, failed: Some((new.label(), e)), thumb: None, done: i + 1, total },
@@ -169,7 +168,8 @@ impl App {
                     if thumbs_only {
                         continue;
                     }
-                    let rep = IssueReport { against, ..r.partial };
+                    let mut rep = IssueReport { against, ..r.partial };
+                    rep.mark_title_blocks();
                     let (changed, n) = (rep.changed().count(), rep.change_count());
                     let name = p.data.issue(issue).map(|i| i.name.clone()).unwrap_or_default();
                     if let Some(iss) = p.data.issues.iter_mut().find(|i| i.id == issue) {
@@ -257,9 +257,15 @@ impl App {
         let changes = d
             .changes
             .iter()
-            .map(|c| Change { rect: RectF::new(c.rect[0], c.rect[1], c.rect[2], c.rect[3]), added: c.added, removed: c.removed })
+            .map(|c| Change {
+                rect: RectF::new(c.rect[0], c.rect[1], c.rect[2], c.rect[3]),
+                added: c.added,
+                removed: c.removed,
+                clouded: if c.title_block || !rep.uses_clouds() { None } else { c.clouded },
+            })
             .collect();
-        self.report_jump = Some(ReportJump { new_path, new_page: d.new.page, old_path, old_page: d.old.page, shift: d.shift, changes, ix });
+        let empty = d.empty_clouds.iter().map(|r| RectF::new(r[0], r[1], r[2], r[3])).collect();
+        self.report_jump = Some(ReportJump { new_path, new_page: d.new.page, old_path, old_page: d.old.page, shift: d.shift, changes, empty, ix });
         self.try_report_jump();
     }
 
@@ -291,13 +297,22 @@ impl App {
         c.offset = j.old_page as i64 - j.new_page as i64;
         c.changes.insert(key, j.changes.clone());
         c.shifts.insert(key, j.shift);
+        c.empty_clouds.insert(key, j.empty.clone());
         if c.doc.is_none() {
             return; // still opening; called again when it has
         }
         // 3. Zoom to the change.
-        c.change_ix = Some(j.ix);
         self.report_jump = None;
-        self.go_to_change(0);
+        if j.changes.is_empty() {
+            // Only an empty cloud: show it.
+            if let Some(r) = j.empty.first() {
+                c.change_ix = None;
+                self.zoom_to_rect(*r);
+            }
+        } else {
+            c.change_ix = Some(j.ix.min(j.changes.len() - 1));
+            self.go_to_change(0);
+        }
         self.update_jobs(true);
         self.invalidate();
     }
@@ -309,42 +324,44 @@ impl App {
         let Some(p) = &self.project else { return };
         let Some(iss) = p.data.issue(id) else { return };
         let prev = p.data.previous(id).map(|i| i.name.clone()).unwrap_or_default();
-        let mut rows = vec![vec!["Sheet".to_string(), "Title".into(), "What happened".into(), "Changes".into(), "Added ink".into(), "Removed ink".into(), "Aligned by".into()]];
+        let mut rows = vec![vec!["Sheet".to_string(), "Title".into(), "What happened".into(), "Changes".into(), "Not clouded".into(), "Empty clouds".into(), "Delta".into(), "Aligned by".into()]];
+        let clouds_used = iss.report.as_ref().is_some_and(|r| r.uses_clouds());
         let report = iss.report.as_ref();
         for ch in p.data.register(id) {
             let sh = ch.sheet().clone();
             let num = sh.number.clone().unwrap_or_else(|| format!("p{}", sh.page + 1));
             let title = sh.title.clone().unwrap_or_default();
             let diff = report.and_then(|r| r.sheets.iter().find(|d| d.new == sh));
-            let (what, n, add, rem, moved) = match (&ch, diff) {
-                (crate::project::Change::Added(_), _) => ("Added".to_string(), String::new(), String::new(), String::new(), String::new()),
-                (crate::project::Change::Removed(_), _) => ("Removed".to_string(), String::new(), String::new(), String::new(), String::new()),
+            let blank = || (String::new(), String::new(), String::new(), String::new(), String::new());
+            let (what, (n, unclouded, empty, delta, moved)) = match (&ch, diff) {
+                (crate::project::Change::Added(_), _) => ("Added".to_string(), blank()),
+                (crate::project::Change::Removed(_), _) => ("Removed".to_string(), blank()),
                 (c, Some(d)) => {
                     let renamed = matches!(c, crate::project::Change::Renamed { .. });
-                    let what = match (renamed, d.changes.is_empty()) {
+                    let k = d.design_changes().count();
+                    let what = match (renamed, k == 0) {
                         (true, true) => "Renamed".to_string(),
                         (true, false) => "Renamed, drawing changed".to_string(),
                         (false, true) => "No change".to_string(),
                         (false, false) => "Drawing changed".to_string(),
                     };
                     let moved = if d.shift == (0.0, 0.0) { String::new() } else { format!("{:.2}\", {:.2}\"", d.shift.0 / 96.0, d.shift.1 / 96.0) };
-                    (
-                        what,
-                        d.changes.len().to_string(),
-                        d.changes.iter().map(|c| c.added).sum::<u32>().to_string(),
-                        d.changes.iter().map(|c| c.removed).sum::<u32>().to_string(),
-                        moved,
-                    )
+                    let unclouded = if clouds_used { d.changes.iter().filter(|c| c.unclouded()).count().to_string() } else { String::new() };
+                    let empty = if d.empty_clouds.is_empty() { String::new() } else { d.empty_clouds.len().to_string() };
+                    (what, (k.to_string(), unclouded, empty, d.deltas().join(", "), moved))
                 }
-                (_, None) => ("Not compared".to_string(), String::new(), String::new(), String::new(), String::new()),
+                (_, None) => ("Not compared".to_string(), blank()),
             };
-            rows.push(vec![num, title, what, n, add, rem, moved]);
+            rows.push(vec![num, title, what, n, unclouded, empty, delta, moved]);
         }
         let subtitle = match report {
-            Some(r) => format!("{} \u{00B7} {} \u{00B7} compared with {prev}: {} of {} sheets changed, {} changes", iss.phase.name(), iss.date, r.changed().count(), r.sheets.len(), r.change_count()),
+            Some(r) => {
+                let clouds = if r.uses_clouds() { format!("; {} not clouded, {} empty clouds", r.unclouded(), r.empty_clouds()) } else { "; no revision clouds found".into() };
+                format!("{} \u{00B7} {} \u{00B7} compared with {prev}: {} of {} sheets changed, {} changes{clouds}", iss.phase.name(), iss.date, r.changed().count(), r.sheets.len(), r.change_count())
+            }
             None => format!("{} \u{00B7} {}", iss.phase.name(), iss.date),
         };
-        let widths = [70.0, 220.0, 140.0, 60.0, 70.0, 70.0, 90.0];
+        let widths = [60.0, 200.0, 130.0, 55.0, 70.0, 70.0, 55.0, 80.0];
         let n = rows.len() - 1;
         let result = crate::pdfium::table_pdf(&format!("{} \u{2014} {}", p.data.name, iss.name), &subtitle, &rows, &widths)
             .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()));
@@ -394,24 +411,34 @@ fn page_size(docs: &mut Docs, path: &Path, page: u32) -> Result<(f32, f32), Stri
     open(docs, path)?.1.get(page as usize).copied().ok_or_else(|| "sheet missing".into())
 }
 
-/// Compare one sheet with its earlier version.
+/// Compare one sheet with its earlier version (as the live compare does,
+/// clouds included).
 fn compare(docs: &mut Docs, folder: &Path, old: &SheetRef, new: &SheetRef, cancel: &AtomicBool) -> Result<SheetDiff, String> {
     let (op, np) = (folder.join(&old.file), folder.join(&new.file));
     let (so, sn) = (page_size(docs, &op, old.page)?, page_size(docs, &np, new.page)?);
-    let (pw, ph) = (sn.0.max(so.0), sn.1.max(so.1));
-    let scale = DIFF_PX / pw.max(ph);
-    let (w, h) = ((pw * scale).ceil() as u32, (ph * scale).ceil() as u32);
-    let new_px = render(docs, &np, new.page, w, h, scale, cancel)?;
-    let old_px = render(docs, &op, old.page, w, h, scale, cancel)?;
-    let ((dx, dy), regions) = crate::diff::find_changes_aligned(&old_px, &new_px, w, h);
+    let found = if op == np {
+        let (doc, _) = open(docs, &np)?;
+        crate::worker::compare_sheets(doc, new.page, sn, None, old.page, so, cancel)?
+    } else {
+        // Two different files: take the new one out while the old is borrowed.
+        let mut nd = docs.remove(&np).ok_or("not open")?;
+        let r = open(docs, &op).and_then(|(od, _)| crate::worker::compare_sheets(&mut nd.0, new.page, sn, Some(od), old.page, so, cancel));
+        docs.insert(np.clone(), nd);
+        r?
+    };
+    let found = found.ok_or("cancelled")?;
+    let empty_clouds = found.empty_clouds().map(|c| c.rect).collect();
     Ok(SheetDiff {
         new: new.clone(),
         old: old.clone(),
-        shift: (dx as f32 / scale, dy as f32 / scale),
-        changes: regions
-            .into_iter()
-            .map(|r| ChangeBox { rect: [r.x0 as f32 / scale, r.y0 as f32 / scale, r.x1 as f32 / scale, r.y1 as f32 / scale], added: r.added, removed: r.removed })
+        shift: found.shift,
+        changes: found
+            .changes
+            .iter()
+            .map(|c| ChangeBox { rect: [c.rect.l, c.rect.t, c.rect.r, c.rect.b], added: c.added, removed: c.removed, clouded: Some(c.clouded == Some(true)), title_block: false })
             .collect(),
+        clouds: found.clouds,
+        empty_clouds,
     })
 }
 

@@ -179,6 +179,8 @@ struct Compare {
     /// How far the old sheet moves to line up with the new one (page units),
     /// per (old sheet, new sheet).
     shifts: HashMap<(u32, u32), (f32, f32)>,
+    /// Clouds new on the new sheet with no change inside, per pair.
+    empty_clouds: HashMap<(u32, u32), Vec<RectF>>,
     /// Change being viewed (Next/Prev).
     change_ix: Option<usize>,
 }
@@ -1079,6 +1081,7 @@ impl App {
             changes: HashMap::new(),
             diff_failed: HashSet::new(),
             shifts: HashMap::new(),
+            empty_clouds: HashMap::new(),
             change_ix: None,
         });
         self.sync_docs();
@@ -1152,6 +1155,11 @@ impl App {
         if let Some(c) = self.cmp.as_mut() {
             c.change_ix = Some(ix);
         }
+        self.zoom_to_rect(r);
+    }
+
+    /// Zoom so a page rectangle fills about half the view, centred.
+    pub(super) fn zoom_to_rect(&mut self, r: RectF) {
         let (cw, ch) = self.canvas();
         let (left, top) = (self.left_inset(), self.top_inset());
         let (aw, ah) = (cw - left, ch - top);
@@ -1710,12 +1718,21 @@ impl App {
                     let Some(c) = self.cmp.as_mut().filter(|c| c.doc.as_ref().map(|d| d.id) == Some(old_id)) else { continue };
                     let key = (op, job.page);
                     match changes {
-                        Ok((shift, list)) => {
+                        Ok(found) => {
+                            let empty: Vec<RectF> = found.empty_clouds().map(|c| RectF::new(c.rect[0], c.rect[1], c.rect[2], c.rect[3])).collect();
+                            let unclouded = found.changes.iter().filter(|c| c.clouded == Some(false)).count();
+                            let (shift, list) = (found.shift, found.changes);
+                            let clouds = if found.clouds.is_empty() {
+                                String::new()
+                            } else {
+                                format!(", {} clouds, {unclouded} not clouded, {} empty", found.clouds.len(), empty.len())
+                            };
                             let moved = if shift == (0.0, 0.0) { String::new() } else { format!(" (old sheet moved {:.2}\", {:.2}\" to line up)", shift.0 / 96.0, shift.1 / 96.0) };
-                            self.render_log.push_front(format!("sheet {}\tchange detection: {} found{moved}  {ms:.0} ms", job.page + 1, list.len()));
+                            self.render_log.push_front(format!("sheet {}\tchange detection: {} found{clouds}{moved}  {ms:.0} ms", job.page + 1, list.len()));
                             self.render_log.truncate(8);
                             c.changes.insert(key, list);
                             c.shifts.insert(key, shift);
+                            c.empty_clouds.insert(key, empty);
                             self.update_jobs(false);
                         }
                         Err(e) => {
@@ -1875,6 +1892,27 @@ impl App {
                 }
             }
             self.text(&format!("{}{}", i + 1, sign), &self.fonts.label, &tag, 0xffffff);
+            // Cloud check: a change the architect didn't cloud.
+            if c.clouded == Some(false) {
+                let warn = RectF::new(tag.r + 4.0 * s, tag.t, tag.r + 112.0 * s, tag.b);
+                self.fill(&warn, 0xf9a825, 1.0);
+                self.text("NOT CLOUDED", &self.fonts.label, &warn, 0x000000);
+            }
+        }
+        // Clouds drawn in this revision around nothing that changed.
+        let empty = self.cmp_pair().and_then(|(_, op)| {
+            let cur = self.doc.as_ref()?.current;
+            self.cmp.as_ref()?.empty_clouds.get(&(op, cur))
+        });
+        for r in empty.into_iter().flatten() {
+            let r = self.view.page_to_screen(r);
+            unsafe {
+                self.brush.SetColor(&rgb(0xf9a825, 1.0));
+                self.gfx.ctx.DrawRectangle(&d2r(&r), &self.brush, 3.0 * s, None);
+            }
+            let warn = RectF::new(r.l, r.t - 22.0 * s, r.l + 116.0 * s, r.t - 2.0 * s);
+            self.fill(&warn, 0xf9a825, 1.0);
+            self.text("EMPTY CLOUD", &self.fonts.label, &warn, 0x000000);
         }
     }
 

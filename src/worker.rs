@@ -79,6 +79,8 @@ pub struct Change {
     pub rect: RectF,
     pub added: u32,
     pub removed: u32,
+    /// Inside a revision cloud? `None` when the sheet has no clouds.
+    pub clouded: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -151,9 +153,7 @@ pub enum Msg {
     /// PDFium could not be loaded; the pool fell back to the Windows engine.
     EngineFallback(String),
     /// Changes between two revisions of a sheet (or why there are none).
-    /// `Ok((shift, changes))`: the old sheet moved by `shift` (points)
-    /// lines up with the new one.
-    Changes { job: Job, changes: std::result::Result<Aligned, String>, ms: f32 },
+    Changes { job: Job, changes: std::result::Result<Compared, String>, ms: f32 },
     /// Snap index for a sheet (or why there isn't one).
     Snap { job: Job, index: std::result::Result<Sendable<SnapIndex>, String>, ms: f32 },
 }
@@ -474,13 +474,110 @@ impl WorkerGpu {
     }
 }
 
-/// Changes between two revisions, and how far the old sheet moves (page
-/// units, 1/96 in) to line up with the new one.
-pub type Aligned = ((f32, f32), Vec<Change>);
+/// What comparing two revisions of a sheet found.
+#[derive(Clone, Debug, Default)]
+pub struct Compared {
+    /// How far the old sheet moves (page units, 1/96 in) to line up with
+    /// the new one.
+    pub shift: (f32, f32),
+    pub changes: Vec<Change>,
+    /// Revision clouds on the new sheet.
+    pub clouds: Vec<crate::clouds::Cloud>,
+    /// Per cloud: new in this revision (not on the old sheet).
+    pub new_cloud: Vec<bool>,
+    /// Per cloud: holds at least one change.
+    pub cloud_used: Vec<bool>,
+}
 
-/// Render both revisions of a sheet at the same scale and find what
-/// changed. `Ok(None)` if cancelled.
-fn diff_job(docs: &mut HashMap<u64, DocHandle>, job: &Job, cancel: &AtomicBool) -> std::result::Result<Option<Aligned>, String> {
+impl Compared {
+    /// New clouds with no change inside.
+    pub fn empty_clouds(&self) -> impl Iterator<Item = &crate::clouds::Cloud> {
+        self.clouds.iter().enumerate().filter(|(i, _)| self.new_cloud[*i] && !self.cloud_used[*i]).map(|(_, c)| c)
+    }
+}
+
+/// Long edge of the renders compared: enough to catch changed text and
+/// line work.
+pub const DIFF_PX: f32 = 2500.0;
+
+type CloudsAndTags = (Vec<crate::clouds::Cloud>, Vec<crate::clouds::Tag>);
+
+/// Clouds and delta tags drawn on a sheet.
+fn clouds_of(doc: &mut pdfium::Document, page: u32, size: (f32, f32), cancel: &AtomicBool) -> std::result::Result<Option<CloudsAndTags>, String> {
+    let Some(paths) = doc.vector_paths(page, size, cancel)? else { return Ok(None) };
+    let mut clouds = crate::clouds::find_clouds(&paths);
+    let mut tags = crate::clouds::find_tags(&paths, &[]);
+    if !tags.is_empty() {
+        // Read the numbers in the triangles.
+        if let Some(words) = doc.words(page, size, cancel)? {
+            let w: Vec<(String, [f32; 4])> = words.into_iter().map(|w| (w.text, w.rect)).collect();
+            tags = crate::clouds::find_tags(&paths, &w);
+        }
+    }
+    crate::clouds::attach_tags(&mut clouds, &tags);
+    Ok(Some((clouds, tags)))
+}
+
+/// Compare sheet `np` of `new` with sheet `op` of `old` (`None`: the same
+/// document): render both at one scale, set the revision clouds and
+/// delta tags aside, line the sheets up, find what changed, and tell
+/// which changes are clouded. `Ok(None)` if cancelled.
+pub fn compare_sheets(
+    new: &mut pdfium::Document,
+    np: u32,
+    sn: (f32, f32),
+    old: Option<&mut pdfium::Document>,
+    op: u32,
+    so: (f32, f32),
+    cancel: &AtomicBool,
+) -> std::result::Result<Option<Compared>, String> {
+    // Both sheets from the top-left, as in the overlay.
+    let (pw, ph) = (sn.0.max(so.0), sn.1.max(so.1));
+    let scale = DIFF_PX / pw.max(ph);
+    let (w, h) = ((pw * scale).ceil() as u32, (ph * scale).ceil() as u32);
+    let job = |page: u32| Job {
+        doc_id: 0,
+        page,
+        kind: JobKind::Base,
+        prefetch: false,
+        src: RectF::new(0.0, 0.0, w as f32 / scale, h as f32 / scale),
+        w,
+        h,
+        scale,
+        pair: None,
+    };
+    let Some(mut new_px) = new.render(&job(np), sn, cancel)? else { return Ok(None) };
+    let Some((clouds, tags)) = clouds_of(new, np, sn, cancel)? else { return Ok(None) };
+    let od = match old {
+        Some(d) => d,
+        None => new,
+    };
+    let Some(mut old_px) = od.render(&job(op), so, cancel)? else { return Ok(None) };
+    let Some((old_clouds, old_tags)) = clouds_of(od, op, so, cancel)? else { return Ok(None) };
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    // The clouds and tags themselves aren't drawing changes.
+    crate::clouds::erase(&mut new_px, w, h, scale, &clouds, &tags);
+    crate::clouds::erase(&mut old_px, w, h, scale, &old_clouds, &old_tags);
+    // Re-plotted or shifted sheets are lined up automatically.
+    let ((dx, dy), regions) = crate::diff::find_changes_aligned(&old_px, &new_px, w, h);
+    let shift = (dx as f32 / scale, dy as f32 / scale);
+    let rects: Vec<[f32; 4]> = regions.iter().map(|r| [r.x0 as f32 / scale, r.y0 as f32 / scale, r.x1 as f32 / scale, r.y1 as f32 / scale]).collect();
+    let (clouded, cloud_used) = crate::clouds::check(&rects, &clouds);
+    let new_cloud = crate::clouds::new_clouds(&clouds, &old_clouds, shift);
+    let any = !clouds.is_empty();
+    let changes = regions
+        .iter()
+        .zip(&rects)
+        .zip(clouded)
+        .map(|((r, q), c)| Change { rect: RectF::new(q[0], q[1], q[2], q[3]), added: r.added, removed: r.removed, clouded: any.then_some(c) })
+        .collect();
+    Ok(Some(Compared { shift, changes, clouds, new_cloud, cloud_used }))
+}
+
+/// Compare the paired revisions of a sheet. `Ok(None)` if cancelled.
+fn diff_job(docs: &mut HashMap<u64, DocHandle>, job: &Job, cancel: &AtomicBool) -> std::result::Result<Option<Compared>, String> {
     let Some((old_id, old_page)) = job.pair else { return Err("no revision to compare".into()) };
     let size = |d: &HashMap<u64, DocHandle>, id: u64, page: u32| match d.get(&id) {
         Some(DocHandle::Pdfium { sizes, .. }) => sizes.get(page as usize).copied().ok_or("sheet missing"),
@@ -488,46 +585,14 @@ fn diff_job(docs: &mut HashMap<u64, DocHandle>, job: &Job, cancel: &AtomicBool) 
         None => Err("document not loaded"),
     };
     let (sn, so) = (size(docs, job.doc_id, job.page)?, size(docs, old_id, old_page)?);
-    // Both sheets aligned at the top-left, as in the overlay; ~2500 px on
-    // the long edge is enough to catch changed text and linework.
-    let (pw, ph) = (sn.0.max(so.0), sn.1.max(so.1));
-    let scale = 2500.0 / pw.max(ph);
-    let (w, h) = ((pw * scale).ceil() as u32, (ph * scale).ceil() as u32);
-    let mut render = |id: u64, page: u32, page_size: (f32, f32)| -> std::result::Result<Option<Vec<u8>>, String> {
-        let j = Job {
-            doc_id: id,
-            page,
-            kind: JobKind::Base,
-            prefetch: false,
-            src: RectF::new(0.0, 0.0, w as f32 / scale, h as f32 / scale),
-            w,
-            h,
-            scale,
-            pair: None,
-        };
-        match docs.get_mut(&id) {
-            Some(DocHandle::Pdfium { doc, .. }) => doc.render(&j, page_size, cancel),
-            _ => Err("document not loaded".into()),
-        }
-    };
-    let Some(new_px) = render(job.doc_id, job.page, sn)? else { return Ok(None) };
-    let Some(old_px) = render(old_id, old_page, so)? else { return Ok(None) };
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(None);
+    if old_id == job.doc_id {
+        let Some(DocHandle::Pdfium { doc, .. }) = docs.get_mut(&job.doc_id) else { return Err("document not loaded".into()) };
+        return compare_sheets(doc, job.page, sn, None, old_page, so, cancel);
     }
-    // Re-plotted or shifted sheets are lined up automatically.
-    let ((dx, dy), regions) = crate::diff::find_changes_aligned(&old_px, &new_px, w, h);
-    Ok(Some((
-        (dx as f32 / scale, dy as f32 / scale),
-        regions
-            .into_iter()
-            .map(|r| Change {
-                rect: RectF::new(r.x0 as f32 / scale, r.y0 as f32 / scale, r.x1 as f32 / scale, r.y1 as f32 / scale),
-                added: r.added,
-                removed: r.removed,
-            })
-            .collect(),
-    )))
+    match docs.get_disjoint_mut([&job.doc_id, &old_id]) {
+        [Some(DocHandle::Pdfium { doc: new, .. }), Some(DocHandle::Pdfium { doc: old, .. })] => compare_sheets(new, job.page, sn, Some(old), old_page, so, cancel),
+        _ => Err("document not loaded".into()),
+    }
 }
 
 /// A loaded document, per engine.
@@ -684,7 +749,7 @@ fn run(index: usize, shared: Arc<Shared>, gpu: GpuChoice, tx: Sender<Msg>, hwnd:
                 }
                 // Line-work extraction for snapping (PDFium only).
                 let mut snap: Option<std::result::Result<SnapIndex, String>> = None;
-                let mut diff: Option<std::result::Result<Aligned, String>> = None;
+                let mut diff: Option<std::result::Result<Compared, String>> = None;
                 let mut text: Option<std::result::Result<Vec<crate::sheets::Word>, String>> = None;
                 let mut layers: Vec<String> = Vec::new();
                 let mut ocr_used = false;
@@ -776,7 +841,7 @@ fn run(index: usize, shared: Arc<Shared>, gpu: GpuChoice, tx: Sender<Msg>, hwnd:
                     shared.cv.notify_all();
                 }
                 let msg = match (result, snap) {
-                    _ if diff.is_some() => Msg::Changes { job, changes: diff.unwrap_or(Ok(((0.0, 0.0), Vec::new()))), ms },
+                    _ if diff.is_some() => Msg::Changes { job, changes: diff.unwrap_or(Ok(Compared::default())), ms },
                     _ if text.is_some() => Msg::Text { job, words: text.unwrap_or(Ok(Vec::new())), layers, ocr: ocr_used },
                     (_, Some(index)) => Msg::Snap { job, index: index.map(Sendable), ms },
                     (result, None) => match result {

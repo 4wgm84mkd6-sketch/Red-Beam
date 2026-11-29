@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 29] = [
+const STEPS: [&str; 30] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -48,6 +48,7 @@ const STEPS: [&str; 29] = [
     "27-snapshot-presets",
     "28-project-register",
     "29-report-jump",
+    "30-cloud-check",
 ];
 
 pub struct Smoke {
@@ -194,6 +195,16 @@ impl App {
         let step = STEPS[sm.step];
         if step == "28-project-register" {
             self.smoke_project_report();
+        }
+        if step == "30-cloud-check" {
+            let flagged = self.cur_changes().map(|l| l.iter().filter(|c| c.clouded == Some(false)).count());
+            let sheet = self.doc.as_ref().map(|d| format!("{} sheet {}", d.name, d.current + 1)).unwrap_or_default();
+            if let Some(sm) = self.smoke.as_mut() {
+                sm.note(format!("cloud check view: {sheet}, changes marked NOT CLOUDED: {flagged:?}"));
+                if flagged != Some(1) {
+                    sm.note("ERROR: M-301's change should be marked NOT CLOUDED");
+                }
+            }
         }
         if step == "29-report-jump" {
             let (shift, ix, n) = (self.cmp_shift(), self.cmp.as_ref().and_then(|c| c.change_ix), self.cur_changes().map(|c| c.len()));
@@ -660,7 +671,7 @@ impl App {
                 let issues = [
                     ("DD Set", "2026-06-01", "sample-set-rev1.pdf"),
                     ("Bulletin 1", "2026-07-15", "sample-bulletin.pdf"),
-                    ("100% CD", "2026-09-01", "sample-set.pdf"),
+                    ("100% CD", "2026-09-01", "sample-cd.pdf"),
                 ];
                 for (name, date, file) in issues {
                     let f = pdf.with_file_name(file);
@@ -676,6 +687,22 @@ impl App {
                 let cd = self.project.as_ref().and_then(|p| p.data.issues.last()).map(|i| i.id);
                 if let Some(p) = self.project.as_mut() {
                     p.expanded = cd;
+                }
+            }
+            "30-cloud-check" => {
+                // M-301's change was left unclouded: open it from the report.
+                let target = self.project.as_ref().and_then(|p| {
+                    let iss = p.data.issues.last()?;
+                    let n = iss.report.as_ref()?.changed().position(|d| d.new.number.as_deref() == Some("M-301"))?;
+                    Some((iss.id, n))
+                });
+                match target {
+                    Some((id, n)) => self.open_report_change(id, n, 0),
+                    None => {
+                        if let Some(sm) = self.smoke.as_mut() {
+                            sm.note("ERROR: M-301 is not in the CD report");
+                        }
+                    }
                 }
             }
             "29-report-jump" => {
@@ -722,6 +749,20 @@ impl App {
         let aligned = p.data.issues.last().and_then(|i| i.report.as_ref()).and_then(|r| r.sheets.iter().find(|d| d.new.number.as_deref() == Some("A-101"))).map(|d| d.shift);
         if !aligned.is_some_and(|(x, y)| (x + 40.0).abs() < 3.0 && (y + 26.7).abs() < 3.0) {
             notes.push(format!("ERROR: the re-plotted bulletin sheet was not lined up: {aligned:?}"));
+        }
+        // Cloud check: S-201's change is clouded (delta 2) with one empty
+        // cloud; M-301's change isn't clouded; the title block's revision
+        // field changes on most sheets and doesn't count.
+        if let Some(r) = p.data.issues.last().and_then(|i| i.report.as_ref()) {
+            let by = |n: &str| r.sheets.iter().find(|d| d.new.number.as_deref() == Some(n));
+            let s201 = by("S-201").map(|d| (d.design_changes().count(), d.changes.iter().filter(|c| c.unclouded()).count(), d.empty_clouds.len(), d.clouds.len(), d.deltas()));
+            let m301 = by("M-301").map(|d| d.changes.iter().filter(|c| c.unclouded()).count());
+            let tb = r.sheets.iter().flat_map(|d| &d.changes).filter(|c| c.title_block).count();
+            notes.push(format!("cloud check: uses clouds {}, not clouded {}, empty clouds {}, title block changes {tb}; S-201 (changes, not clouded, empty, clouds, deltas) {s201:?}; M-301 not clouded {m301:?}", r.uses_clouds(), r.unclouded(), r.empty_clouds()));
+            let ok = s201.as_ref().is_some_and(|(k, u, e, c, d)| *k == 1 && *u == 0 && *e == 1 && *c == 2 && d.contains(&"2".to_string())) && m301 == Some(1) && tb >= 3;
+            if !ok {
+                notes.push("ERROR: the cloud check is not as expected".into());
+            }
         }
         let cd = p.data.issues.last().map(|i| p.data.register(i.id)).unwrap_or_default();
         let ok = p.data.issues.len() == 3
