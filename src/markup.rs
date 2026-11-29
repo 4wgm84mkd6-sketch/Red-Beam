@@ -521,7 +521,7 @@ mod tests {
     #[test]
     fn dates() {
         assert_eq!(date(0), "1970-01-01");
-        assert_eq!(date(1_795_910_540), "2026-11-28");
+        assert_eq!(date(1_795_910_540), "2026-11-29");
         assert_eq!(date(951_782_400), "2000-02-29");
     }
 
