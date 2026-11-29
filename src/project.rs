@@ -109,6 +109,47 @@ pub struct Issue {
     /// Sheets read from the files (empty until read).
     #[serde(default)]
     pub sheets: Vec<SheetRef>,
+    /// Drawing changes against the issue before (filled in the background).
+    #[serde(default)]
+    pub report: Option<IssueReport>,
+}
+
+/// A changed area on a sheet, in page points of the new sheet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ChangeBox {
+    pub rect: [f32; 4],
+    pub added: u32,
+    pub removed: u32,
+}
+
+/// One sheet compared with its version in the issue before.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetDiff {
+    pub new: SheetRef,
+    pub old: SheetRef,
+    /// The old sheet moved by this much (points) lines up with the new one.
+    pub shift: (f32, f32),
+    pub changes: Vec<ChangeBox>,
+}
+
+/// Every matched sheet of an issue compared with the issue before.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct IssueReport {
+    /// The issue it was compared against.
+    pub against: u64,
+    pub sheets: Vec<SheetDiff>,
+    /// Sheets that couldn't be compared, with the reason.
+    #[serde(default)]
+    pub failed: Vec<(String, String)>,
+}
+
+impl IssueReport {
+    pub fn changed(&self) -> impl Iterator<Item = &SheetDiff> {
+        self.sheets.iter().filter(|s| !s.changes.is_empty())
+    }
+    pub fn change_count(&self) -> usize {
+        self.sheets.iter().map(|s| s.changes.len()).sum()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -161,7 +202,7 @@ impl Project {
     pub fn add_issue(&mut self, folder: &Path, name: &str, date: &str, phase: Phase, files: Vec<PathBuf>) -> u64 {
         self.next_id += 1;
         let files = files.into_iter().map(|f| f.strip_prefix(folder).map(Path::to_path_buf).unwrap_or(f)).collect();
-        self.issues.push(Issue { id: self.next_id, name: name.to_string(), date: date.to_string(), phase, files, sheets: Vec::new() });
+        self.issues.push(Issue { id: self.next_id, name: name.to_string(), date: date.to_string(), phase, files, sheets: Vec::new(), report: None });
         self.sort();
         self.next_id
     }
@@ -207,6 +248,20 @@ impl Project {
         }
         out.sort_by_key(|a| natural_key(&a.sheet().label()));
         out
+    }
+
+    /// Sheets of issue `id` that were in the set before it, as (old, new)
+    /// pairs, in register order: what the issue report compares.
+    pub fn matched_pairs(&self, id: u64) -> Vec<(SheetRef, SheetRef)> {
+        let prev = self.current_set_before(id);
+        self.register(id)
+            .into_iter()
+            .filter_map(|c| match c {
+                Change::Same(new) => prev.iter().find(|p| p.key() == new.key()).map(|old| (old.clone(), new)),
+                Change::Renamed { old, new } => Some((old, new)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The current version of every sheet just before issue `id`: later
@@ -333,6 +388,25 @@ mod tests {
         assert_eq!(parse_date("13/01/2026"), None);
         assert_eq!(parse_date("soon"), None);
         assert_eq!(today().len(), 10);
+    }
+
+    #[test]
+    fn matched_pairs_follow_the_current_set() {
+        let mut p = Project::new("Job");
+        let f = Path::new("C:/job");
+        let sh = |file: &str, page: u32, n: &str, t: &str| SheetRef { file: file.into(), page, number: Some(n.into()), title: Some(t.into()) };
+        let dd = p.add_issue(f, "DD", "2026-01-01", Phase::DD, vec![]);
+        let b1 = p.add_issue(f, "Bulletin 1", "2026-02-01", Phase::Bulletin, vec![]);
+        let cd = p.add_issue(f, "CD", "2026-03-01", Phase::CD, vec![]);
+        p.issues.iter_mut().find(|i| i.id == dd).unwrap().sheets = vec![sh("dd.pdf", 0, "A-101", "Plan"), sh("dd.pdf", 1, "A-201", "Elevations")];
+        p.issues.iter_mut().find(|i| i.id == b1).unwrap().sheets = vec![sh("b1.pdf", 0, "A-101", "Plan")];
+        p.issues.iter_mut().find(|i| i.id == cd).unwrap().sheets = vec![sh("cd.pdf", 0, "A-101", "Plan"), sh("cd.pdf", 1, "A-201", "Elevations"), sh("cd.pdf", 2, "A-301", "Sections")];
+        // The CD set's A-101 compares against the bulletin's, A-201 against the DD's.
+        let pairs = p.matched_pairs(cd);
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(pairs[0].0.file, PathBuf::from("b1.pdf"));
+        assert_eq!(pairs[1].0.file, PathBuf::from("dd.pdf"));
+        assert!(p.matched_pairs(dd).is_empty());
     }
 
     #[test]

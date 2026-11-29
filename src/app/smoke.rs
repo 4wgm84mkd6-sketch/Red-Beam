@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 28] = [
+const STEPS: [&str; 29] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -47,6 +47,7 @@ const STEPS: [&str; 28] = [
     "26-markup-extras",
     "27-snapshot-presets",
     "28-project-register",
+    "29-report-jump",
 ];
 
 pub struct Smoke {
@@ -190,8 +191,21 @@ impl App {
         if !sm.want_shot {
             return;
         }
-        if STEPS[sm.step] == "28-project-register" {
+        let step = STEPS[sm.step];
+        if step == "28-project-register" {
             self.smoke_project_report();
+        }
+        if step == "29-report-jump" {
+            let (shift, ix, n) = (self.cmp_shift(), self.cmp.as_ref().and_then(|c| c.change_ix), self.cur_changes().map(|c| c.len()));
+            let sheet = self.doc.as_ref().map(|d| format!("{} sheet {}", d.name, d.current + 1)).unwrap_or_default();
+            let note = format!("report jump: {sheet}, change {ix:?} of {n:?}, old sheet shifted {:.0},{:.0}", shift.0, shift.1);
+            let ok = ix == Some(0) && n.is_some_and(|n| n > 0);
+            if let Some(sm) = self.smoke.as_mut() {
+                sm.note(note);
+                if !ok {
+                    sm.note("ERROR: the report click did not open the change");
+                }
+            }
         }
         let Some(sm) = self.smoke.as_ref() else { return };
         let path = sm.out.join(format!("{}.png", STEPS[sm.step]));
@@ -658,10 +672,17 @@ impl App {
                     }
                     self.add_issue_now(name.into(), date.into(), crate::project::guess_phase(name), vec![f]);
                 }
-                // Show the bulletin's register (the CD set's is logged below).
-                let bulletin = self.project.as_ref().and_then(|p| p.data.issues.get(1)).map(|i| i.id);
+                // Show the CD set's register and report (all are logged).
+                let cd = self.project.as_ref().and_then(|p| p.data.issues.last()).map(|i| i.id);
                 if let Some(p) = self.project.as_mut() {
-                    p.expanded = bulletin;
+                    p.expanded = cd;
+                }
+            }
+            "29-report-jump" => {
+                // Click the first changed sheet of the CD set's report.
+                let cd = self.project.as_ref().and_then(|p| p.data.issues.last()).map(|i| i.id);
+                if let Some(id) = cd {
+                    self.open_report_change(id, 0, 0);
                 }
             }
             _ => {}
@@ -685,6 +706,21 @@ impl App {
                 })
                 .collect();
             notes.push(format!("issue {} [{} {}]: {} sheets; {}", iss.name, iss.phase.name(), iss.date, iss.sheets.len(), list.join(", ")));
+        }
+        for iss in &p.data.issues {
+            let Some(r) = &iss.report else { continue };
+            let sheets: Vec<String> = r
+                .sheets
+                .iter()
+                .map(|d| format!("{} {} change(s), shift {:.0},{:.0}", d.new.number.clone().unwrap_or_default(), d.changes.len(), d.shift.0, d.shift.1))
+                .collect();
+            notes.push(format!("report {}: {} of {} sheets changed, {} changes [{}]", iss.name, r.changed().count(), r.sheets.len(), r.change_count(), sheets.join("; ")));
+        }
+        // The bulletin was plotted 30 pt right and 20 pt lower: its A-101
+        // must line up with the CD set's (shift about -30, -20).
+        let aligned = p.data.issues.last().and_then(|i| i.report.as_ref()).and_then(|r| r.sheets.iter().find(|d| d.new.number.as_deref() == Some("A-101"))).map(|d| d.shift);
+        if !aligned.is_some_and(|(x, y)| (x + 30.0).abs() < 3.0 && (y + 20.0).abs() < 3.0) {
+            notes.push(format!("ERROR: the re-plotted bulletin sheet was not lined up: {aligned:?}"));
         }
         let cd = p.data.issues.last().map(|i| p.data.register(i.id)).unwrap_or_default();
         let ok = p.data.issues.len() == 3

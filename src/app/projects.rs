@@ -46,6 +46,10 @@ pub struct OpenProject {
     pub show_same: bool,
     /// Issues whose sheets are being read.
     pub reading: Vec<u64>,
+    /// Issue reports being made.
+    pub running: std::collections::HashMap<u64, super::report::Running>,
+    /// Report thumbnails per (issue, sheet key).
+    pub thumbs: std::collections::HashMap<(u64, String), super::report::Thumb>,
 }
 
 impl OpenProject {
@@ -76,6 +80,13 @@ pub enum PRow {
     Summary(String),
     Sheet(Change),
     ToggleSame(usize),
+    /// "Changes since ...": the report's summary line.
+    ReportHeader(String),
+    /// Changed sheet `n` of issue's report.
+    ReportSheet(u64, usize),
+    /// Change `k` of changed sheet `n`.
+    ReportChip(u64, usize, usize),
+    ExportReport(u64),
 }
 
 impl App {
@@ -130,6 +141,8 @@ impl App {
                 "No sheets were found in this issue's PDFs.".to_string()
             } else if first {
                 format!("{} sheets (the first issue)", reg.len())
+            } else if matches!(iss.phase, Phase::Bulletin | Phase::Asi | Phase::Addendum | Phase::Rfi) {
+                format!("+{a} added   ~{n} renamed   {same} reissued unchanged   (partial issue)")
             } else {
                 format!("+{a} added   ~{n} renamed   \u{2212}{r} removed   {same} unchanged")
             };
@@ -142,6 +155,42 @@ impl App {
             if !first && same > 0 {
                 rows.push((PRow::ToggleSame(same), RectF::new(c.l + 24.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
                 y += 28.0 * s;
+            }
+            // The issue report: what changed on the drawings.
+            if let Some(prev) = p.data.previous(iss.id) {
+                let line = match self.report_of(iss.id) {
+                    Some((r, Some((done, total)))) => format!("Comparing sheets with {}\u{2026} {done} of {total}  ({} changed so far)", prev.name, r.changed().count()),
+                    Some((r, None)) => {
+                        let fails = if r.failed.is_empty() { String::new() } else { format!(", {} not compared", r.failed.len()) };
+                        format!("Drawing changes since {}: {} of {} sheets, {} changes{fails}", prev.name, r.changed().count(), r.sheets.len(), r.change_count())
+                    }
+                    None => format!("Drawing changes since {}: waiting\u{2026}", prev.name),
+                };
+                y += 4.0 * s;
+                rows.push((PRow::ReportHeader(line), RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + 34.0 * s)));
+                y += 38.0 * s;
+                if let Some((r, _)) = self.report_of(iss.id) {
+                    let th = 64.0 * s;
+                    for (n, d) in r.changed().enumerate() {
+                        let row = RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + th + 8.0 * s);
+                        // Chips for each change, right of the thumbnail.
+                        let (mut cx, cy) = (row.l + 104.0 * s, row.t + 42.0 * s);
+                        for k in 0..d.changes.len().min(12) {
+                            let cw = if k + 1 >= 10 { 26.0 } else { 20.0 } * s;
+                            if cx + cw > row.r - 4.0 * s {
+                                break;
+                            }
+                            rows.push((PRow::ReportChip(iss.id, n, k), RectF::new(cx, cy, cx + cw, cy + 20.0 * s)));
+                            cx += cw + 4.0 * s;
+                        }
+                        rows.push((PRow::ReportSheet(iss.id, n), row));
+                        y += th + 12.0 * s;
+                    }
+                    if self.report_of(iss.id).is_some_and(|(_, prog)| prog.is_none()) {
+                        rows.push((PRow::ExportReport(iss.id), RectF::new(c.l + 24.0 * s, y, c.l + 190.0 * s, y + 26.0 * s)));
+                        y += 34.0 * s;
+                    }
+                }
             }
             y += 6.0 * s;
         }
@@ -161,7 +210,9 @@ impl App {
             self.text(&p.data.name, &self.fonts.ui, &RectF::new(c.l + 12.0 * s, t, c.r - 90.0 * s, t + 24.0 * s), TEXT);
             self.text(&format!("{n} issue{}", if n == 1 { "" } else { "s" }), &self.fonts.ui_right, &RectF::new(c.r - 100.0 * s, t, c.r - 12.0 * s, t + 24.0 * s), TEXT_DIM);
         }
-        for (row, r) in &rows {
+        // Chips sit on top of their sheet row: draw them last.
+        let ordered = rows.iter().filter(|(row, _)| !matches!(row, PRow::ReportChip(..))).chain(rows.iter().filter(|(row, _)| matches!(row, PRow::ReportChip(..))));
+        for (row, r) in ordered {
             if r.b < c.t || r.t > c.b {
                 continue;
             }
@@ -220,6 +271,36 @@ impl App {
                     self.text(mark, &self.fonts.ui_center, &RectF::new(r.l, r.t, r.l + 18.0 * s, r.b), color);
                     self.text(&label, &self.fonts.small, &RectF::new(r.l + 22.0 * s, r.t + 4.0 * s, r.r - 4.0 * s, r.b), if matches!(ch, Change::Removed(_)) { TEXT_DIM } else { TEXT });
                 }
+                PRow::ReportHeader(t) => {
+                    self.fill(&RectF::new(r.l, r.t, r.r, r.t + 1.0), 0x4a4f55, 1.0);
+                    self.text(t, &self.fonts.perf, &RectF::new(r.l, r.t + 6.0 * s, r.r, r.b), TEXT);
+                }
+                PRow::ReportSheet(id, n) => {
+                    let Some(p) = &self.project else { continue };
+                    let Some(d) = self.report_of(*id).and_then(|(rep, _)| rep.changed().nth(*n)) else { continue };
+                    if hover(r) {
+                        self.fill(r, 0x33373d, 1.0);
+                    }
+                    let tr = RectF::new(r.l + 4.0 * s, r.t + 4.0 * s, r.l + 96.0 * s, r.b - 4.0 * s);
+                    self.fill(&tr, 0xffffff, 1.0);
+                    if let Some(t) = p.thumbs.get(&(*id, d.new.key())) {
+                        self.paint_thumb(t, &tr);
+                    }
+                    let k = d.changes.len();
+                    let (add, rem): (u32, u32) = (d.changes.iter().map(|c| c.added).sum(), d.changes.iter().map(|c| c.removed).sum());
+                    let kind = match (add > 0, rem > 0) {
+                        (true, false) => "added work",
+                        (false, true) => "removed work",
+                        _ => "added and removed",
+                    };
+                    self.text(&d.new.label(), &self.fonts.small, &RectF::new(r.l + 104.0 * s, r.t + 4.0 * s, r.r - 4.0 * s, r.t + 22.0 * s), TEXT);
+                    self.text(&format!("{k} change{}  \u{00B7}  {kind}", if k == 1 { "" } else { "s" }), &self.fonts.small, &RectF::new(r.l + 104.0 * s, r.t + 21.0 * s, r.r - 4.0 * s, r.t + 39.0 * s), TEXT_DIM);
+                }
+                PRow::ReportChip(_, _, k) => {
+                    self.fill(r, if hover(r) { ACCENT } else { 0x4a3030 }, 1.0);
+                    self.text(&(k + 1).to_string(), &self.fonts.ui_center, r, TEXT);
+                }
+                PRow::ExportReport(_) => button("Export report (PDF)\u{2026}"),
                 PRow::ToggleSame(n) => {
                     let show = self.project.as_ref().is_some_and(|p| p.show_same);
                     let t = if show { "Hide unchanged sheets".to_string() } else { format!("Show {n} unchanged sheets") };
@@ -256,6 +337,7 @@ impl App {
             PRow::Reopen(path) => self.open_project(path),
             PRow::AddIssue => self.pending_menu = Some(MenuKind::AddIssue),
             PRow::CloseProject => {
+                self.cancel_reports();
                 self.project = None;
                 self.settings.last_project = None;
                 self.settings.save();
@@ -267,14 +349,23 @@ impl App {
             }
             PRow::Reread(id) => self.read_issue_sheets(id),
             PRow::RemoveIssue(id) => {
+                let date = self.project.as_ref().and_then(|p| p.data.issue(id)).map(|i| i.date.clone()).unwrap_or_default();
                 if let Some(p) = self.project.as_mut() {
+                    if let Some(r) = p.running.remove(&id) {
+                        r.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
                     p.data.issues.retain(|i| i.id != id);
                     p.expanded = None;
                 }
+                self.invalidate_reports_after(&date);
                 self.save_project();
+                self.refresh_reports();
                 self.status = Some("Issue removed from the project (its PDFs are untouched).".into());
             }
-            PRow::Summary(_) => {}
+            PRow::Summary(_) | PRow::ReportHeader(_) => {}
+            PRow::ReportSheet(id, n) => self.open_report_change(id, n, 0),
+            PRow::ReportChip(id, n, k) => self.open_report_change(id, n, k),
+            PRow::ExportReport(id) => self.pending_export = Some(super::tools::ExportKind::IssueReport(id)),
             PRow::ToggleSame(_) => {
                 if let Some(p) = self.project.as_mut() {
                     p.show_same = !p.show_same;
@@ -349,6 +440,7 @@ impl App {
                 for id in unread {
                     self.read_issue_sheets(id);
                 }
+                self.refresh_reports();
             }
             Err(e) => self.pending_error = Some(format!("Could not open the project:\n{e}")),
         }
@@ -356,7 +448,16 @@ impl App {
 
     fn set_project(&mut self, path: PathBuf, data: Project) {
         let expanded = data.issues.last().map(|i| i.id);
-        self.project = Some(OpenProject { path: path.clone(), data, expanded, show_same: false, reading: Vec::new() });
+        self.cancel_reports();
+        self.project = Some(OpenProject {
+            path: path.clone(),
+            data,
+            expanded,
+            show_same: false,
+            reading: Vec::new(),
+            running: Default::default(),
+            thumbs: Default::default(),
+        });
         self.settings.last_project = Some(path);
         self.settings.panel_open = true;
         self.settings.panel_tab = crate::settings::PanelTab::Project;
@@ -496,11 +597,18 @@ impl App {
             match result {
                 Ok(sheets) => {
                     let n = sheets.len();
+                    let mut date = None;
                     if let Some(iss) = p.data.issues.iter_mut().find(|i| i.id == id) {
                         iss.sheets = sheets;
+                        date = Some(iss.date.clone());
                         self.status = Some(format!("{}: {n} sheets read", iss.name));
                     }
+                    // This issue's report and the ones after it are stale.
+                    if let Some(d) = date {
+                        self.invalidate_reports_after(&d);
+                    }
                     self.save_project();
+                    self.refresh_reports();
                 }
                 Err(e) => self.pending_error = Some(format!("Could not read the issue's sheets:\n{e}")),
             }
@@ -509,7 +617,7 @@ impl App {
     }
 
     pub(super) fn project_busy(&self) -> bool {
-        self.project.as_ref().is_some_and(|p| !p.reading.is_empty())
+        self.project.as_ref().is_some_and(|p| !p.reading.is_empty()) || self.reports_busy()
     }
 }
 

@@ -246,7 +246,7 @@ Each one writes a **new** PDF and opens it in a new tab. Source files are never 
 3. Press `Tab`, or use the **Overlay / Old / New / Side by side** buttons, to flip between views at the same zoom and position.
 4. Sheets pair by position: sheet 5 is compared with sheet 5. If sheets were added or removed between issues, press `[` or `]` to shift the pairing. The status bar shows which old sheet is paired.
 5. **Automatic change detection:** Red-Beam compares the two revisions of the sheet you're viewing and draws a numbered **revision cloud** around each change. Clouds are **blue** for added work, **red** for removed work and **magenta** for both. **Change ▶ / ◀ Change** (or `.` / `,`) zoom to each change in turn, and the status bar shows "change 3 of 12". Small rendering differences and 1-pixel shifts are ignored. This needs the PDFium engine.
-6. Sheets are aligned at their top-left corners. That's correct for Revit sets with the same title block. Point-based alignment for re-scaled or shifted sheets is on the roadmap.
+6. **Automatic alignment:** if a sheet was re-plotted and the drawing sits somewhere else on the paper, Red-Beam finds the offset and moves the old sheet onto the new one before comparing, so only real changes show. Sheets that already line up are left alone. Re-scaled sheets (a half-size print) aren't matched yet.
 
 The two sheets are rendered separately, tinted on the GPU and blended with a darken (per-channel minimum) blend, so overlays stay smooth at any zoom.
 
@@ -263,6 +263,15 @@ A project keeps every issue of a job's drawings in one place: the DD set, the 10
    * **−** removed
    * a count of unchanged sheets (click to list them)
    A full set replaces the one before it. A partial issue (bulletin, ASI, addendum, RFI) only replaces the sheets it contains, so sheets it leaves out aren't reported as removed. Click any sheet to open its PDF at that sheet.
+
+**Issue report.** As soon as an issue's sheets are read, every sheet that was also in the set before is compared with its earlier version in the background. Re-plotted or shifted sheets are lined up automatically. Under the register, the issue shows:
+
+* "Drawing changes since DD Set: 12 of 140 sheets, 37 changes" (with progress while it runs)
+* each changed sheet with a thumbnail (changes boxed in red), its number and title, and how many changes it has
+* numbered chips, one per change: click a chip (or the sheet) to open that sheet with the earlier version overlaid, zoomed to that change. **Change ▶ / ◀ Change** then steps through the rest.
+* **Export report (PDF)…:** every sheet of the issue with what happened to it (added, removed, renamed, drawing changed, no change), its number of changes and the alignment offset, ready to send round.
+
+The report is saved in the project file, so it is there next time without comparing again. Adding an issue between two others, re-reading one or removing one redoes the reports after it.
 
 Files inside the project folder are stored relative to it, so the whole folder can be moved or shared. The PDFs themselves are never changed.
 
@@ -346,6 +355,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/app/format.rs` | Format bar for selected markups, multi-selection, text shortcuts |
 | `src/app/session.rs` | Open tabs remembered for reopening after a crash or update; startup recovery prompt |
 | `src/project.rs` | Projects: issues, phases, sheet matching across issues, sheet register (unit-tested) |
+| `src/app/report.rs` | Issue report: background compare of matched sheets, thumbnails, report PDF, click-through to compare |
 | `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |
 | `src/app/smoke.rs` | CI smoke test: steps through the screens and saves screenshots |
 | `src/crash.rs` | Panic and native crash reports (crash.log, crash.dmp) |

@@ -151,7 +151,9 @@ pub enum Msg {
     /// PDFium could not be loaded; the pool fell back to the Windows engine.
     EngineFallback(String),
     /// Changes between two revisions of a sheet (or why there are none).
-    Changes { job: Job, changes: std::result::Result<Vec<Change>, String>, ms: f32 },
+    /// `Ok((shift, changes))`: the old sheet moved by `shift` (points)
+    /// lines up with the new one.
+    Changes { job: Job, changes: std::result::Result<Aligned, String>, ms: f32 },
     /// Snap index for a sheet (or why there isn't one).
     Snap { job: Job, index: std::result::Result<Sendable<SnapIndex>, String>, ms: f32 },
 }
@@ -472,9 +474,13 @@ impl WorkerGpu {
     }
 }
 
+/// Changes between two revisions, and how far the old sheet moves (points)
+/// to line up with the new one.
+pub type Aligned = ((f32, f32), Vec<Change>);
+
 /// Render both revisions of a sheet at the same scale and find what
 /// changed. `Ok(None)` if cancelled.
-fn diff_job(docs: &mut HashMap<u64, DocHandle>, job: &Job, cancel: &AtomicBool) -> std::result::Result<Option<Vec<Change>>, String> {
+fn diff_job(docs: &mut HashMap<u64, DocHandle>, job: &Job, cancel: &AtomicBool) -> std::result::Result<Option<Aligned>, String> {
     let Some((old_id, old_page)) = job.pair else { return Err("no revision to compare".into()) };
     let size = |d: &HashMap<u64, DocHandle>, id: u64, page: u32| match d.get(&id) {
         Some(DocHandle::Pdfium { sizes, .. }) => sizes.get(page as usize).copied().ok_or("sheet missing"),
@@ -509,8 +515,11 @@ fn diff_job(docs: &mut HashMap<u64, DocHandle>, job: &Job, cancel: &AtomicBool) 
     if cancel.load(Ordering::Relaxed) {
         return Ok(None);
     }
-    Ok(Some(
-        crate::diff::find_changes(&old_px, &new_px, w, h)
+    // Re-plotted or shifted sheets are lined up automatically.
+    let ((dx, dy), regions) = crate::diff::find_changes_aligned(&old_px, &new_px, w, h);
+    Ok(Some((
+        (dx as f32 / scale, dy as f32 / scale),
+        regions
             .into_iter()
             .map(|r| Change {
                 rect: RectF::new(r.x0 as f32 / scale, r.y0 as f32 / scale, r.x1 as f32 / scale, r.y1 as f32 / scale),
@@ -518,7 +527,7 @@ fn diff_job(docs: &mut HashMap<u64, DocHandle>, job: &Job, cancel: &AtomicBool) 
                 removed: r.removed,
             })
             .collect(),
-    ))
+    )))
 }
 
 /// A loaded document, per engine.
@@ -675,7 +684,7 @@ fn run(index: usize, shared: Arc<Shared>, gpu: GpuChoice, tx: Sender<Msg>, hwnd:
                 }
                 // Line-work extraction for snapping (PDFium only).
                 let mut snap: Option<std::result::Result<SnapIndex, String>> = None;
-                let mut diff: Option<std::result::Result<Vec<Change>, String>> = None;
+                let mut diff: Option<std::result::Result<Aligned, String>> = None;
                 let mut text: Option<std::result::Result<Vec<crate::sheets::Word>, String>> = None;
                 let mut layers: Vec<String> = Vec::new();
                 let mut ocr_used = false;
@@ -767,7 +776,7 @@ fn run(index: usize, shared: Arc<Shared>, gpu: GpuChoice, tx: Sender<Msg>, hwnd:
                     shared.cv.notify_all();
                 }
                 let msg = match (result, snap) {
-                    _ if diff.is_some() => Msg::Changes { job, changes: diff.unwrap_or(Ok(Vec::new())), ms },
+                    _ if diff.is_some() => Msg::Changes { job, changes: diff.unwrap_or(Ok(((0.0, 0.0), Vec::new()))), ms },
                     _ if text.is_some() => Msg::Text { job, words: text.unwrap_or(Ok(Vec::new())), layers, ocr: ocr_used },
                     (_, Some(index)) => Msg::Snap { job, index: index.map(Sendable), ms },
                     (result, None) => match result {

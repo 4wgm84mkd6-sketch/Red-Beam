@@ -152,6 +152,116 @@ pub fn find_changes(old: &[u8], new: &[u8], w: u32, h: u32) -> Vec<Region> {
     out
 }
 
+/// Downsample a mask by `f` (a block has ink if any pixel in it does).
+fn shrink(m: &[bool], w: u32, h: u32, f: u32) -> (Vec<bool>, u32, u32) {
+    let (sw, sh) = (w.div_ceil(f), h.div_ceil(f));
+    let mut out = vec![false; (sw * sh) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            if m[(y * w + x) as usize] {
+                out[((y / f) * sw + x / f) as usize] = true;
+            }
+        }
+    }
+    (out, sw, sh)
+}
+
+/// How many ink pixels of `new` land on ink of `old` when `old` is moved
+/// by (dx, dy). `pts` are the ink pixels of `new`.
+fn overlap(old: &[bool], w: u32, h: u32, pts: &[(u32, u32)], dx: i32, dy: i32) -> usize {
+    pts.iter()
+        .filter(|&&(x, y)| {
+            let (ox, oy) = (x as i32 - dx, y as i32 - dy);
+            ox >= 0 && oy >= 0 && (ox as u32) < w && (oy as u32) < h && old[(oy as u32 * w + ox as u32) as usize]
+        })
+        .count()
+}
+
+fn ink_points(m: &[bool], w: u32) -> Vec<(u32, u32)> {
+    m.iter().enumerate().filter(|(_, &b)| b).map(|(i, _)| (i as u32 % w, i as u32 / w)).collect()
+}
+
+/// Best shift (dx, dy) in pixels that moves the old sheet onto the new one
+/// (old content at (x, y) shows at (x + dx, y + dy) in the new sheet),
+/// searched up to `max` pixels each way, coarse to fine. Sheets that
+/// already line up give (0, 0): a shift is only taken when it matches
+/// clearly better.
+pub fn align(old: &[bool], new: &[bool], w: u32, h: u32, max: u32) -> (i32, i32) {
+    let mut best = (0i32, 0i32);
+    // Levels: 16x, 4x, 1x. At each level search around the previous best.
+    let mut first = true;
+    for f in [16u32, 4, 1] {
+        // Coarse levels match loosely (dilated); the last one exactly.
+        let (o, sw, sh) = if f == 1 { (old.to_vec(), w, h) } else { shrink(&dilate(old, w, h), w, h, f) };
+        let (n, _, _) = shrink(new, w, h, f);
+        let mut pts = ink_points(&n, sw);
+        if pts.is_empty() {
+            return (0, 0);
+        }
+        // Enough points for a stable score, without scanning millions.
+        if pts.len() > 400_000 {
+            let step = pts.len() / 400_000 + 1;
+            pts = pts.into_iter().step_by(step).collect();
+        }
+        let r = if first { (max / f).max(1) as i32 } else { 5 };
+        let (cx, cy) = if first { (0, 0) } else { (best.0 / f as i32, best.1 / f as i32) };
+        let zero = overlap(&o, sw, sh, &pts, cx, cy);
+        let mut top = (zero, cx, cy);
+        for dy in cy - r..=cy + r {
+            for dx in cx - r..=cx + r {
+                let v = overlap(&o, sw, sh, &pts, dx, dy);
+                // Prefer the smaller shift on ties.
+                if v > top.0 || (v == top.0 && dx.abs() + dy.abs() < top.1.abs() + top.2.abs()) {
+                    top = (v, dx, dy);
+                }
+            }
+        }
+        best = (top.1 * f as i32, top.2 * f as i32);
+        first = false;
+    }
+    // Keep (0, 0) unless the shift is clearly better at full resolution.
+    if best != (0, 0) {
+        let d = dilate(old, w, h);
+        let pts = ink_points(new, w);
+        let (a, b) = (overlap(&d, w, h, &pts, 0, 0), overlap(&d, w, h, &pts, best.0, best.1));
+        if (b as f64) < a as f64 * 1.05 + 20.0 {
+            return (0, 0);
+        }
+    }
+    best
+}
+
+/// Move a BGRA image by (dx, dy) pixels, filling with white.
+pub fn shift_image(img: &[u8], w: u32, h: u32, dx: i32, dy: i32) -> Vec<u8> {
+    if (dx, dy) == (0, 0) {
+        return img.to_vec();
+    }
+    let mut out = vec![255u8; img.len()];
+    for y in 0..h as i32 {
+        let sy = y - dy;
+        if sy < 0 || sy >= h as i32 {
+            continue;
+        }
+        let (x0, x1) = (dx.max(0), (w as i32 + dx).min(w as i32));
+        if x0 >= x1 {
+            continue;
+        }
+        let (d, s) = ((y as u32 * w + x0 as u32) as usize * 4, (sy as u32 * w + (x0 - dx) as u32) as usize * 4);
+        let n = (x1 - x0) as usize * 4;
+        out[d..d + n].copy_from_slice(&img[s..s + n]);
+    }
+    out
+}
+
+/// Line the old render up with the new one, then find the changes.
+/// Returns the shift used (pixels, old -> new) and the changed regions.
+pub fn find_changes_aligned(old: &[u8], new: &[u8], w: u32, h: u32) -> ((i32, i32), Vec<Region>) {
+    let max = (w.max(h) / 16).max(8);
+    let (dx, dy) = align(&ink_mask(old, w, h), &ink_mask(new, w, h), w, h, max);
+    let moved = shift_image(old, w, h, dx, dy);
+    ((dx, dy), find_changes(&moved, new, w, h))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +312,30 @@ mod tests {
         rect(&mut new, w, 72, 20, 92, 28);
         let r = find_changes(&old, &new, w, h);
         assert_eq!(r.len(), 1, "{r:?}");
+    }
+
+    #[test]
+    fn aligns_a_shifted_replot() {
+        let (w, h) = (640u32, 420u32);
+        let mut old = canvas(w, h);
+        // Grid lines, a wall, some text-like blocks.
+        for i in 0..6 {
+            rect(&mut old, w, 40 + i * 90, 30, 42 + i * 90, 380);
+        }
+        for j in 0..4 {
+            rect(&mut old, w, 30, 40 + j * 100, 520, 42 + j * 100);
+        }
+        rect(&mut old, w, 100, 150, 300, 156);
+        rect(&mut old, w, 400, 300, 470, 310);
+        // New = old moved by (+23, -11), plus one added note.
+        let mut new = shift_image(&old, w, h, 23, -11);
+        rect(&mut new, w, 560, 60, 600, 70);
+        let ((dx, dy), r) = find_changes_aligned(&old, &new, w, h);
+        assert_eq!((dx, dy), (23, -11));
+        assert_eq!(r.len(), 1, "{r:?}");
+        assert!(r[0].added > 0 && r[0].x0 <= 560 && r[0].x1 >= 600);
+        // Unshifted identical sheets stay at (0, 0).
+        let ((dx, dy), r) = find_changes_aligned(&old, &old, w, h);
+        assert_eq!((dx, dy, r.len()), (0, 0, 0));
     }
 }

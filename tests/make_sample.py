@@ -117,7 +117,7 @@ def sheet(num, title, idx, rev):
     return c
 
 
-def build(rev, sheets=None, name=None):
+def build(rev, sheets=None, name=None, shift=(0, 0)):
     sheets = sheets or SHEETS
     objs = []
 
@@ -132,7 +132,13 @@ def build(rev, sheets=None, name=None):
     page_ids = []
     content_ids = []
     for i, (num, title) in enumerate(sheets):
-        data = zlib.compress(sheet(num, title, i, rev).encode("latin-1"))
+        # Same drawing as that number in the full set (the cover is index 0).
+        idx = next((k for k, (n, _) in enumerate(SHEETS) if n == num), max(i, 1))
+        body = sheet(num, title, idx, rev)
+        if shift != (0, 0):
+            # Re-plotted: the whole drawing sits elsewhere on the paper.
+            body = f"q 1 0 0 1 {shift[0]} {shift[1]} cm\n" + body + "Q\n"
+        data = zlib.compress(body.encode("latin-1"))
         content_ids.append(add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(data) + data + b"\nendstream"))
         page_ids.append(add(b""))  # filled later
     pages_id = add(b"")
@@ -176,7 +182,8 @@ def build(rev, sheets=None, name=None):
 for r in (2, 1):
     build(r)
 # A partial issue for the project register: one sheet renamed, one new.
-build(2, [("A-101", "FIRST FLOOR PLAN - REVISED"), ("A-102", "SECOND FLOOR PLAN")], "sample-bulletin.pdf")
+# Plotted 30 pt right and 20 pt lower, to test automatic alignment.
+build(2, [("A-101", "FIRST FLOOR PLAN - REVISED"), ("A-102", "SECOND FLOOR PLAN")], "sample-bulletin.pdf", (30, -20))
 
 
 def build_marked_up():

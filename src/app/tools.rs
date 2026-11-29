@@ -46,6 +46,8 @@ pub enum ExportKind {
     MarkupsExcel,
     MarkupsCsv,
     MarkupsPdf,
+    /// The issue report of a project issue (PDF).
+    IssueReport(u64),
 }
 
 /// Parse a typed price: `3.25`, `$3.25`, `1,250` (blank clears).
@@ -1380,6 +1382,7 @@ impl App {
     pub fn export(&mut self, kind: ExportKind, path: PathBuf) {
         match kind {
             ExportKind::MarkupsExcel | ExportKind::MarkupsCsv | ExportKind::MarkupsPdf => self.export_markup_report(kind, path),
+            ExportKind::IssueReport(id) => self.export_issue_report(id, path),
             ExportKind::Csv => self.export_csv(path),
             ExportKind::Excel => {
                 let title = self
@@ -1429,6 +1432,11 @@ impl App {
             ExportKind::MarkupsExcel => format!("{stem} markups.xlsx"),
             ExportKind::MarkupsCsv => format!("{stem} markups.csv"),
             ExportKind::MarkupsPdf => format!("{stem} markups.pdf"),
+            ExportKind::IssueReport(id) => {
+                let p = self.project.as_ref();
+                let iss = p.and_then(|p| p.data.issue(id)).map(|i| i.name.clone()).unwrap_or_default();
+                format!("{} {iss} report.pdf", p.map(|p| p.data.name.clone()).unwrap_or_default())
+            }
         }
     }
 

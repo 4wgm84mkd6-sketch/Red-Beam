@@ -28,6 +28,7 @@ mod markuplist;
 mod markups;
 mod panel;
 mod projects;
+mod report;
 mod session;
 mod smoke;
 mod tabs;
@@ -175,6 +176,9 @@ struct Compare {
     /// Detected changes per (old sheet, new sheet).
     changes: HashMap<(u32, u32), Vec<Change>>,
     diff_failed: HashSet<(u32, u32)>,
+    /// How far the old sheet moves to line up with the new one (points),
+    /// per (old sheet, new sheet).
+    shifts: HashMap<(u32, u32), (f32, f32)>,
     /// Change being viewed (Next/Prev).
     change_ix: Option<usize>,
 }
@@ -398,6 +402,8 @@ pub struct App {
     project: Option<projects::OpenProject>,
     issue_draft: Option<projects::IssueDraft>,
     project_ch: projects::ProjectChannel,
+    report_ch: report::ReportChannel,
+    report_jump: Option<report::ReportJump>,
     pub pending_sheet_save: Option<extras::SheetJob>,
     /// Save-a-copy request: Some((with takeoffs, flattened)).
     pub pending_pdf_save: Option<(bool, bool)>,
@@ -822,6 +828,8 @@ impl App {
             project: None,
             issue_draft: None,
             project_ch: projects::ProjectChannel::new(),
+            report_ch: report::ReportChannel::new(),
+            report_jump: None,
             pending_sheet_save: None,
             pending_pdf_save: None,
             pending_print: false,
@@ -1070,6 +1078,7 @@ impl App {
             mode,
             changes: HashMap::new(),
             diff_failed: HashSet::new(),
+            shifts: HashMap::new(),
             change_ix: None,
         });
         self.sync_docs();
@@ -1102,6 +1111,25 @@ impl App {
             c.mode = mode;
             self.update_jobs(true);
             self.invalidate();
+        }
+    }
+
+    /// How far the paired old sheet is moved to line up (points).
+    fn cmp_shift(&self) -> (f32, f32) {
+        let (Some((_, op)), Some(doc), Some(c)) = (self.cmp_pair(), self.doc.as_ref(), self.cmp.as_ref()) else { return (0.0, 0.0) };
+        c.shifts.get(&(op, doc.current)).copied().unwrap_or((0.0, 0.0))
+    }
+
+    /// Draw a sheet of the old revision, moved to line up with the new one.
+    fn paint_old_page(&self, old: &Doc, op: u32) {
+        let (sx, sy) = self.cmp_shift();
+        let z = self.view.zoom;
+        unsafe {
+            self.gfx.ctx.SetTransform(&Matrix3x2::translation(sx * z, sy * z));
+        }
+        self.paint_page(old, op);
+        unsafe {
+            self.gfx.ctx.SetTransform(&Matrix3x2::identity());
         }
     }
 
@@ -1305,19 +1333,26 @@ impl App {
     /// The pixel-exact render that `page` needs for the current view, or
     /// `None` if a cached sharp view already covers it at this zoom.
     fn desired_detail(&self, doc: &Doc, page: u32, prefetch: bool) -> Option<Job> {
+        // The old revision is drawn moved to line up with the new one.
+        let view = if self.doc.as_ref().is_some_and(|d| d.id != doc.id) {
+            let (sx, sy) = self.cmp_shift();
+            View { ox: self.view.ox + sx * self.view.zoom, oy: self.view.oy + sy * self.view.zoom, ..self.view }
+        } else {
+            self.view
+        };
         let (pw, ph) = doc.pages[page as usize];
         let (cw, ch) = self.canvas();
-        let page_scr = self.view.page_to_screen(&RectF::new(0.0, 0.0, pw, ph));
+        let page_scr = view.page_to_screen(&RectF::new(0.0, 0.0, pw, ph));
         let visible = page_scr.intersect(&RectF::new(0.0, 0.0, cw, ch));
         if visible.is_empty() {
             return None;
         }
-        let visible_page = self.view.screen_to_page(&visible);
-        let eps = 0.5 / self.view.zoom;
+        let visible_page = view.screen_to_page(&visible);
+        let eps = 0.5 / view.zoom;
         let covers = |j: &Job| {
             j.page == page
                 && j.doc_id == doc.id
-                && ((j.scale - self.view.zoom) / self.view.zoom).abs() < 1e-4
+                && ((j.scale - view.zoom) / view.zoom).abs() < 1e-4
                 && j.src.contains_rect(&visible_page, eps)
         };
         if self.details.iter().any(|d| covers(&d.job)) {
@@ -1342,10 +1377,10 @@ impl App {
                     page,
                     kind: JobKind::Detail,
                     prefetch,
-                    src: self.view.screen_to_page(&want),
+                    src: view.screen_to_page(&want),
                     w: (w as u32).clamp(1, max as u32),
                     h: (h as u32).clamp(1, max as u32),
-                    scale: self.view.zoom,
+                    scale: view.zoom,
                     pair: None,
                 });
             }
@@ -1489,6 +1524,7 @@ impl App {
                         self.sync_docs();
                         self.update_jobs(true);
                         self.invalidate();
+                        self.try_report_jump();
                         continue;
                     }
                     if self.opening.as_ref().map(|o| o.0) != Some(doc_id) {
@@ -1544,6 +1580,7 @@ impl App {
                     self.update_jobs(true);
                     self.save_session();
                     self.open_next_queued();
+                    self.try_report_jump();
                 }
                 Msg::OpenFailed { doc_id, path, error } => {
                     let needs_pw = error == crate::pdfium::NEEDS_PASSWORD;
@@ -1673,10 +1710,13 @@ impl App {
                     let Some(c) = self.cmp.as_mut().filter(|c| c.doc.as_ref().map(|d| d.id) == Some(old_id)) else { continue };
                     let key = (op, job.page);
                     match changes {
-                        Ok(list) => {
-                            self.render_log.push_front(format!("sheet {}\tchange detection: {} found  {ms:.0} ms", job.page + 1, list.len()));
+                        Ok((shift, list)) => {
+                            let moved = if shift == (0.0, 0.0) { String::new() } else { format!(" (old sheet shifted {:.0}, {:.0} pt to line up)", shift.0, shift.1) };
+                            self.render_log.push_front(format!("sheet {}\tchange detection: {} found{moved}  {ms:.0} ms", job.page + 1, list.len()));
                             self.render_log.truncate(8);
                             c.changes.insert(key, list);
+                            c.shifts.insert(key, shift);
+                            self.update_jobs(false);
                         }
                         Err(e) => {
                             c.diff_failed.insert(key);
@@ -1895,7 +1935,10 @@ impl App {
                 ctx.Clear(Some(&rgb(0xffffff, 1.0)));
                 if !clip.is_empty() {
                     ctx.PushAxisAlignedClip(&d2r(&clip), D2D1_ANTIALIAS_MODE_ALIASED);
+                    let (sx, sy) = if id == doc.id { (0.0, 0.0) } else { self.cmp_shift() };
+                    ctx.SetTransform(&Matrix3x2::translation(sx * self.view.zoom, sy * self.view.zoom));
                     self.draw_layer(id, page);
+                    ctx.SetTransform(&Matrix3x2::identity());
                     ctx.PopAxisAlignedClip();
                 }
                 let r = ctx.EndDraw(None, None);
@@ -2257,7 +2300,7 @@ impl App {
             } else {
                 match (&self.doc, self.cmp_mode(), self.cmp_pair()) {
                     (Some(_), Some(CmpMode::Overlay), Some(_)) if overlay => self.paint_overlay(),
-                    (Some(_), Some(CmpMode::Old), Some((old, op))) => self.paint_page(old, op),
+                    (Some(_), Some(CmpMode::Old), Some((old, op))) => self.paint_old_page(old, op),
                     (Some(doc), _, _) => self.paint_page(doc, doc.current),
                     (None, _, _) => self.paint_empty(),
                 }
