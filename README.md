@@ -295,6 +295,14 @@ Carried items are saved in the new PDF's own takeoff file (the PDFs are never to
 * It's worked out from the takeoffs on each sheet version, carried-forward ones included, and updates as you edit.
 * **Export cost of change (Excel)…** writes both sets' quantities (LF, SF, wall SF, CY, EA) and costs per group, with the differences and totals as live formulas.
 
+**Comment tracking.** Markups are tracked items:
+
+* Right-click one to give it a **due date** or link it to an **RFI / ASI number**. A dated or linked comment becomes Open.
+* The Markups list shows the reference and due date ("RFI-012 · OVERDUE (due 2026-10-01)"). The Status filter has **Overdue only** and **May be addressed only**. The markups report (Excel, CSV, PDF) has Due and Ref columns.
+* Comments carry forward with the drawings. When the drawing under an open comment changes, it's tagged **MAY BE ADDRESSED** for you to verify and close.
+* The Project tab counts the open comments on the current set (open · overdue · may be addressed).
+* **Search comments and sheets in every issue…** finds text, replies, RFI / ASI numbers and sheet names across the whole project, not just open files. Click a result to open that sheet with the comment selected.
+
 **Sheet history.** Press **Ctrl+H** (or **This sheet's history…** in the Project tab) on any sheet of the project to show its timeline along the bottom of the drawing: one card per issue that contains the sheet, with the issue's name, phase, date and how many changes it brought. The strip scrolls sideways with the mouse wheel or by dragging. Click a card, or press **Ctrl+Shift+← / →**, to step through the versions. Each version opens with the one before it overlaid and its changes highlighted, at the same zoom and position, so you can watch a detail evolve from DD to the last bulletin. The first version shows on its own. **Ctrl+H** or **×** hides the strip.
 
 The report is saved in the project file, so it is there next time without comparing again. Adding an issue between two others, re-reading one or removing one redoes the reports after it.
@@ -385,6 +393,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/carry.rs` | Carry forward: moves a sheet's takeoffs and markups to its next version, re-snaps points, flags items on changed areas (unit-tested) |
 | `src/costdiff.rs` | Cost of change: per-group quantities and cost of two sets, the difference, Excel export (unit-tested) |
 | `src/app/costs.rs` | Cost of change in the Project tab: sets at two issues, takeoff snapshots, comparison issue menu |
+| `src/app/comments.rs` | Comment tracking: due dates, RFI / ASI links, may-be-addressed, counts and search across every issue |
 | `src/app/history.rs` | Sheet history: timeline strip of a sheet's versions across issues, scrubbing with overlay compare |
 | `src/app/report.rs` | Issue report: background compare of matched sheets, thumbnails, report PDF, click-through to compare |
 | `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |

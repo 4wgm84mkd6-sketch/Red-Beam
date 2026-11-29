@@ -478,6 +478,10 @@ impl App {
 
     /// Amber frame and tag around an item carried onto a changed area.
     pub(super) fn paint_review(&self, pts: &[[f32; 2]]) {
+        self.paint_review_labeled(pts, "REVIEW");
+    }
+
+    pub(super) fn paint_review_labeled(&self, pts: &[[f32; 2]], label: &str) {
         if pts.is_empty() {
             return;
         }
@@ -490,9 +494,10 @@ impl App {
             self.brush.SetColor(&super::rgb(0xf9a825, 0.95));
             self.gfx.ctx.DrawRectangle(&super::d2r(&r), &self.brush, 2.5 * s, None);
         }
-        let tag = RectF::new(r.r - 70.0 * s, r.b, r.r, r.b + 18.0 * s);
+        let w = (16.0 + 7.5 * label.chars().count() as f32) * s;
+        let tag = RectF::new(r.r - w, r.b, r.r, r.b + 18.0 * s);
         self.fill(&tag, 0xf9a825, 0.95);
-        self.text("REVIEW", &self.fonts.label, &tag, 0x000000);
+        self.text(label, &self.fonts.label, &tag, 0x000000);
     }
 
     /// Draw a report thumbnail into `r` (aspect kept, centred).

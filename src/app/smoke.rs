@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 33] = [
+const STEPS: [&str; 34] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -52,6 +52,7 @@ const STEPS: [&str; 33] = [
     "31-sheet-history",
     "32-history-first",
     "33-cost-of-change",
+    "34-comment-tracking",
 ];
 
 pub struct Smoke {
@@ -217,6 +218,16 @@ impl App {
                 sm.note(format!("history step back: {sheet}, version {ix:?}, comparing {cmp}"));
                 if ix != Some(0) || !sheet.contains("rev1") || cmp {
                     sm.note("ERROR: stepping back should show the DD version on its own");
+                }
+            }
+        }
+        if step == "34-comment-tracking" {
+            let sel = self.selected_markup.and_then(|id| self.takeoff.markups.iter().find(|m| m.id == id)).map(|m| (m.text.clone(), m.refno.clone(), m.due.clone()));
+            let sheet = self.doc.as_ref().map(|d| format!("{} sheet {}", d.name, d.current + 1)).unwrap_or_default();
+            if let Some(sm) = self.smoke.as_mut() {
+                sm.note(format!("search result opened: {sheet}, selected {sel:?}"));
+                if !sel.as_ref().is_some_and(|s| s.1.as_deref() == Some("RFI-012")) {
+                    sm.note("ERROR: the search result did not open its comment");
                 }
             }
         }
@@ -813,6 +824,35 @@ impl App {
                             sm.note("ERROR: the cost of change workbook was not written");
                         }
                     }
+                }
+            }
+            "34-comment-tracking" => {
+                // Track the comment carried onto the CD set's M-301 (its drawing
+                // changed, so it may be addressed), find it by its RFI number
+                // across the project and open it.
+                self.history = None;
+                let Some(folder) = self.project.as_ref().map(|p| p.folder()) else { return };
+                self.with_takeoff(&folder.join("sample-cd.pdf"), |t| {
+                    if let Some(m) = t.markups.iter_mut().find(|m| m.sheet == 3) {
+                        m.text = "Confirm duct size".into();
+                        m.refno = Some("RFI-012".into());
+                        m.due = Some("2026-10-01".into());
+                        m.status = crate::markup::Status::Open;
+                    }
+                    ((), true)
+                });
+                let stats = self.comment_stats();
+                self.project_search("rfi-012".into());
+                let hits: Vec<String> = self.project.as_ref().and_then(|p| p.search.as_ref()).map(|(_, v)| v.iter().map(|h| format!("{} / {} / {} / {}", h.issue, h.sheet, h.text, h.detail)).collect()).unwrap_or_default();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("comments (open, overdue, may be addressed): {stats:?}; search rfi-012: {hits:?}"));
+                    if stats != Some((1, 1, 1)) || hits.is_empty() {
+                        sm.note("ERROR: comment tracking is not as expected");
+                    }
+                }
+                let first = self.project.as_ref().and_then(|p| p.search.as_ref()).and_then(|(_, v)| v.first().cloned());
+                if let Some(h) = first {
+                    self.open_hit(&h);
                 }
             }
             "29-report-jump" => {

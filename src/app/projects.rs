@@ -55,6 +55,10 @@ pub struct OpenProject {
     pub cost_base: std::collections::HashMap<u64, u64>,
     /// Cost of change, computed when shown.
     pub costs: super::costs::CostCache,
+    /// Comment counts on the current set, computed when shown.
+    pub stats: super::comments::StatsCache,
+    /// Last project search: (query, results).
+    pub search: Option<(String, Vec<super::comments::Hit>)>,
 }
 
 impl OpenProject {
@@ -81,6 +85,12 @@ pub enum PRow {
     CloseProject,
     /// Timeline of the sheet on screen.
     History,
+    /// Open / overdue / may-be-addressed comment counts.
+    Comments(String),
+    Search,
+    /// Search result `n`.
+    Hit(usize),
+    ClearSearch,
     Issue(u64),
     Reread(u64),
     RemoveIssue(u64),
@@ -131,6 +141,23 @@ impl App {
         if self.doc.is_some() && !p.data.issues.is_empty() {
             rows.push((PRow::History, RectF::new(c.l + 10.0 * s, y, c.r - 10.0 * s, y + 32.0 * s)));
             y += 40.0 * s;
+        }
+        if !p.data.issues.is_empty() {
+            rows.push((PRow::Search, RectF::new(c.l + 10.0 * s, y, c.r - 10.0 * s, y + 32.0 * s)));
+            y += 40.0 * s;
+            if let Some((open, overdue, may)) = self.comment_stats().filter(|st| st.0 > 0) {
+                let t = format!("Open comments: {open}   \u{00B7}   {overdue} overdue   \u{00B7}   {may} may be addressed");
+                rows.push((PRow::Comments(t), RectF::new(c.l + 12.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
+                y += 26.0 * s;
+            }
+        }
+        if let Some((_, hits)) = &p.search {
+            for k in 0..hits.len().min(40) {
+                rows.push((PRow::Hit(k), RectF::new(c.l + 6.0 * s, y, c.r - 6.0 * s, y + 40.0 * s)));
+                y += 42.0 * s;
+            }
+            rows.push((PRow::ClearSearch, RectF::new(c.l + 12.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
+            y += 30.0 * s;
         }
         y += 6.0 * s;
         for iss in p.data.issues.iter().rev() {
@@ -285,6 +312,24 @@ impl App {
                 }
                 PRow::AddIssue => button("Add issue\u{2026}"),
                 PRow::CloseProject => button("Close project"),
+                PRow::Search => button("Search comments and sheets in every issue\u{2026}"),
+                PRow::Comments(t) => {
+                    let warn = self.comment_stats().is_some_and(|st| st.1 + st.2 > 0);
+                    self.text(t, &self.fonts.small, r, if warn { 0xf0a050 } else { TEXT_DIM });
+                }
+                PRow::Hit(k) => {
+                    let Some(h) = self.project.as_ref().and_then(|p| p.search.as_ref()).and_then(|(_, v)| v.get(*k)) else { continue };
+                    if hover(r) {
+                        self.fill(r, 0x33373d, 1.0);
+                    }
+                    self.text(&h.text, &self.fonts.small, &RectF::new(r.l + 8.0 * s, r.t + 3.0 * s, r.r - 6.0 * s, r.t + 20.0 * s), TEXT);
+                    let sub = if h.markup.is_some() { format!("{}  \u{00B7}  {}  \u{00B7}  {}", h.issue, h.sheet, h.detail) } else { h.detail.clone() };
+                    self.text(&sub, &self.fonts.small, &RectF::new(r.l + 8.0 * s, r.t + 20.0 * s, r.r - 6.0 * s, r.b - 2.0 * s), TEXT_DIM);
+                }
+                PRow::ClearSearch => {
+                    let n = self.project.as_ref().and_then(|p| p.search.as_ref()).map(|(q, v)| format!("{} result{} for \u{201C}{q}\u{201D}  \u{00B7}  clear", v.len(), if v.len() == 1 { "" } else { "s" })).unwrap_or_default();
+                    self.text(&n, &self.fonts.small, r, if hover(r) { TEXT } else { ACCENT });
+                }
                 PRow::History => button(if self.history.is_some() { "Hide sheet history   (Ctrl+H)" } else { "This sheet's history\u{2026}   (Ctrl+H)" }),
                 PRow::Reread(_) => {
                     self.fill(r, if hover(r) { ACCENT } else { BTN_BG }, 1.0);
@@ -427,6 +472,18 @@ impl App {
             PRow::Reopen(path) => self.open_project(path),
             PRow::AddIssue => self.pending_menu = Some(MenuKind::AddIssue),
             PRow::History => self.toggle_history(),
+            PRow::Search => self.ask_project_search(),
+            PRow::Comments(_) => {}
+            PRow::Hit(k) => {
+                if let Some(h) = self.project.as_ref().and_then(|p| p.search.as_ref()).and_then(|(_, v)| v.get(k).cloned()) {
+                    self.open_hit(&h);
+                }
+            }
+            PRow::ClearSearch => {
+                if let Some(p) = self.project.as_mut() {
+                    p.search = None;
+                }
+            }
             PRow::CloseProject => {
                 self.cancel_reports();
                 self.history = None;
@@ -554,6 +611,8 @@ impl App {
             thumbs: Default::default(),
             cost_base: Default::default(),
             costs: Default::default(),
+            stats: Default::default(),
+            search: None,
         });
         self.settings.last_project = Some(path);
         self.settings.panel_open = true;
@@ -568,6 +627,7 @@ impl App {
     pub(super) fn save_project(&mut self) {
         let Some(p) = &self.project else { return };
         p.costs.borrow_mut().clear();
+        *p.stats.borrow_mut() = None;
         if let Err(e) = p.data.save(&p.path) {
             self.pending_error = Some(format!("Could not save the project:\n{e}"));
         }

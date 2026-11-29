@@ -45,6 +45,8 @@ const CMD_PRINT: usize = 25_006;
 const CMD_IMPORT: usize = 25_007;
 const CMD_PRINT_ACTUAL: usize = 25_009;
 const CMD_TOGGLE_ANNOTS: usize = 25_008;
+const CMD_DUE: usize = 25_010;
+const CMD_REFNO: usize = 25_011;
 
 use super::format::WIDTHS;
 const FONTS: [(&str, f32); 5] = [("Small (10)", 10.0), ("Medium (14)", 14.0), ("Large (20)", 20.0), ("X-Large (28)", 28.0), ("Huge (40)", 40.0)];
@@ -159,6 +161,8 @@ impl App {
             checked: false,
             replies: Vec::new(),
             link: None,
+            due: None,
+            refno: None,
         });
         self.undo.push(Undo::MarkupAdded(id));
         self.set_sel_markup(Some(id));
@@ -527,6 +531,8 @@ impl App {
                     v.push(item(super::markup_extras::CMD_LINK_OPEN, "Open link", false));
                 }
                 v.push(super::App::reply_menu_item());
+                v.push(item(CMD_DUE, match &m.due { Some(d) => format!("Due date: {d}\u{2026}"), None => "Due date\u{2026}".into() }, false));
+                v.push(item(CMD_REFNO, match &m.refno { Some(r) => format!("RFI / ASI: {r}\u{2026}"), None => "Link to an RFI / ASI number\u{2026}".into() }, false));
                 v.push(sep());
                 v.push(item(CMD_M_DUPLICATE, "Duplicate\tCtrl+D", false));
                 v.push(item(CMD_M_DELETE, "Delete\tDel", false));
@@ -586,6 +592,8 @@ impl App {
                     super::markup_extras::CMD_LINK_SET => self.ask_link(id),
                     super::markup_extras::CMD_LINK_OPEN => self.follow_link(id),
                     CMD_EDIT_TEXT => self.ask_markup_text(id),
+                    CMD_DUE => self.ask_due(id),
+                    CMD_REFNO => self.ask_refno(id),
                     CMD_M_DUPLICATE => {
                         self.set_sel_markup(Some(id));
                         self.duplicate_markup();
@@ -684,7 +692,9 @@ impl App {
         for m in self.sheet_markups() {
             if self.takeoff.review_markups.contains(&m.id) {
                 let b = m.bounds();
-                self.paint_review(&[[b[0], b[1]], [b[2], b[3]]]);
+                // An open comment whose drawing changed may have been dealt with.
+                let label = if m.is_open() { "MAY BE ADDRESSED" } else { "REVIEW" };
+                self.paint_review_labeled(&[[b[0], b[1]], [b[2], b[3]]], label);
             }
             self.paint_prims(&self.markup_prims(m));
             if let Some(r) = self.link_badge(m) {
@@ -755,6 +765,8 @@ impl App {
             checked: false,
             replies: Vec::new(),
             link: None,
+            due: None,
+            refno: None,
         };
         if let Some(d) = &self.mdraft {
             let (a, b) = (d.start, d.cur);

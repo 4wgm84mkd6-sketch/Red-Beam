@@ -153,6 +153,23 @@ pub struct Markup {
     /// Hyperlink: a web address, a file, or a sheet number of the set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<String>,
+    /// Tracking: date it should be resolved by ("YYYY-MM-DD").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due: Option<String>,
+    /// Tracking: the RFI / ASI / bulletin it's tied to, e.g. "RFI-012".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refno: Option<String>,
+}
+
+impl Markup {
+    /// A comment still to be resolved.
+    pub fn is_open(&self) -> bool {
+        !matches!(self.status, Status::Accepted | Status::Rejected | Status::Completed) && !self.checked
+    }
+    /// Past its due date (`today` as "YYYY-MM-DD").
+    pub fn overdue(&self, today: &str) -> bool {
+        self.is_open() && self.due.as_deref().is_some_and(|d| d < today)
+    }
 }
 
 /// A reply in a markup's comment thread.
@@ -624,6 +641,8 @@ mod tests {
             checked: false,
             replies: Vec::new(),
             link: None,
+            due: None,
+            refno: None,
         }
     }
 

@@ -24,6 +24,10 @@ pub struct MarkupFilter {
     pub this_sheet: bool,
     pub status: Option<Status>,
     pub hide_checked: bool,
+    /// Only open comments past their due date.
+    pub overdue: bool,
+    /// Only open comments whose drawing changed under them.
+    pub may_address: bool,
     pub author: Option<String>,
     pub kind: Option<MKind>,
     pub sort: SortBy,
@@ -76,6 +80,8 @@ impl App {
             .filter(|m| !f.this_sheet || Some(m.sheet) == sheet)
             .filter(|m| f.status.is_none_or(|s| m.status == s))
             .filter(|m| !(f.hide_checked && m.checked))
+            .filter(|m| !f.overdue || m.overdue(&crate::project::today()))
+            .filter(|m| !f.may_address || (m.is_open() && self.takeoff.review_markups.contains(&m.id)))
             .filter(|m| f.author.as_ref().is_none_or(|a| &m.author == a))
             .filter(|m| f.kind.is_none_or(|k| norm(m.kind) == k))
             .collect();
@@ -225,6 +231,13 @@ impl App {
                     if !m.replies.is_empty() {
                         sub.push_str(&format!(" \u{00B7} {} repl{}", m.replies.len(), if m.replies.len() == 1 { "y" } else { "ies" }));
                     }
+                    let tr = super::comments::tracking_line(m, &crate::project::today());
+                    if !tr.is_empty() {
+                        sub = format!("{tr} \u{00B7} {sub}");
+                    }
+                    if m.is_open() && self.takeoff.review_markups.contains(&m.id) {
+                        sub = format!("may be addressed \u{00B7} {sub}");
+                    }
                     self.text(&sub, &self.fonts.small, &RectF::new(r.l + 40.0 * s, r.t + 20.0 * s, r.r - 84.0 * s, r.b - 2.0 * s), TEXT_DIM);
                     if m.status != Status::None {
                         let chip = RectF::new(r.r - 80.0 * s, r.t + 9.0 * s, r.r - 4.0 * s, r.b - 9.0 * s);
@@ -343,6 +356,8 @@ impl App {
                 v.extend(Status::ALL.iter().enumerate().map(|(i, st)| item(CMD_F + 1 + i, st.name(), f.status == Some(*st))));
                 v.push(sep());
                 v.push(item(CMD_F + 50, "Hide checked", f.hide_checked));
+                v.push(item(CMD_F + 51, "Overdue only", f.overdue));
+                v.push(item(CMD_F + 52, "May be addressed only (drawing changed)", f.may_address));
                 v
             }
             Chip::Author => {
@@ -380,6 +395,8 @@ impl App {
             Chip::Status => match i {
                 Some(0) => self.markup_filter.status = None,
                 Some(50) => self.markup_filter.hide_checked = !self.markup_filter.hide_checked,
+                Some(51) => self.markup_filter.overdue = !self.markup_filter.overdue,
+                Some(52) => self.markup_filter.may_address = !self.markup_filter.may_address,
                 Some(k) if k >= 1 && k <= Status::ALL.len() => self.markup_filter.status = Some(Status::ALL[k - 1]),
                 _ => {}
             },
@@ -448,7 +465,7 @@ impl App {
 
     /// The report table (header first) for the markups in the list.
     fn markup_report_rows(&self) -> Vec<Vec<String>> {
-        let mut rows = vec![["#", "Sheet", "Type", "Text", "Author", "Date", "Status", "Checked", "Replies"].map(String::from).to_vec()];
+        let mut rows = vec![["#", "Sheet", "Type", "Text", "Author", "Date", "Status", "Due", "Ref", "Checked", "Replies"].map(String::from).to_vec()];
         for (i, m) in self.filtered_markups().iter().enumerate() {
             let label = self.sheet_label(m.sheet);
             let sheet = if label.is_empty() { format!("{}", m.sheet + 1) } else { format!("{} {label}", m.sheet + 1) };
@@ -461,6 +478,8 @@ impl App {
                 m.author.clone(),
                 if m.created > 0 { date(m.created) } else { String::new() },
                 if m.status == Status::None { String::new() } else { m.status.name().into() },
+                m.due.clone().unwrap_or_default(),
+                m.refno.clone().unwrap_or_default(),
                 if m.checked { "yes".into() } else { String::new() },
                 replies,
             ]);
@@ -497,8 +516,8 @@ impl App {
                         }
                     }
                 }
-                ws.autofilter(0, 0, n as u32, 8)?;
-                for (c, w) in [(0u16, 5.0), (1, 22.0), (2, 12.0), (3, 50.0), (4, 14.0), (5, 12.0), (6, 12.0), (7, 9.0), (8, 60.0)] {
+                ws.autofilter(0, 0, n as u32, 10)?;
+                for (c, w) in [(0u16, 5.0), (1, 22.0), (2, 12.0), (3, 50.0), (4, 14.0), (5, 12.0), (6, 12.0), (7, 12.0), (8, 12.0), (9, 9.0), (10, 60.0)] {
                     ws.set_column_width(c, w)?;
                 }
                 ws.set_freeze_panes(1, 0)?;
@@ -506,7 +525,7 @@ impl App {
             })()
             .map_err(|e| e.to_string()),
             ExportKind::MarkupsPdf => {
-                let widths = [24.0, 110.0, 60.0, 190.0, 70.0, 56.0, 56.0, 40.0, 114.0];
+                let widths = [22.0, 96.0, 54.0, 164.0, 60.0, 52.0, 52.0, 52.0, 50.0, 30.0, 88.0];
                 crate::pdfium::table_pdf(&format!("Markups \u{2014} {name}"), &format!("{n} markups (as filtered in the Markups list)"), &rows, &widths)
                     .and_then(|bytes| std::fs::write(&path, bytes).map_err(|e| e.to_string()))
             }

@@ -216,6 +216,12 @@ pub enum PromptFor {
     Password { path: std::path::PathBuf, compare: bool },
     /// Name of a new project in `folder`.
     ProjectName { folder: std::path::PathBuf },
+    /// Search comments and sheets across the project.
+    ProjectSearch,
+    /// Due date of markup `id`.
+    Due { id: u64 },
+    /// RFI / ASI number of markup `id`.
+    RefNo { id: u64 },
     IssueName,
     IssueDate,
 }
@@ -2339,6 +2345,16 @@ impl App {
             PromptFor::Reply { id } => self.add_reply(id, p.text.clone()),
             PromptFor::ProjectName { ref folder } => self.create_project(folder.clone(), p.text.clone()),
             PromptFor::IssueName => self.issue_named(p.text.clone()),
+            PromptFor::ProjectSearch => self.project_search(p.text.clone()),
+            PromptFor::RefNo { id } => self.set_refno(id, &p.text),
+            PromptFor::Due { id } => {
+                if !self.set_due(id, &p.text) {
+                    self.prompt = Some(Prompt {
+                        hint: format!("Couldn\u{2019}t read \u{201C}{}\u{201D}. Try 2026-12-15 or 12/15/2026", p.text),
+                        ..p
+                    });
+                }
+            }
             PromptFor::IssueDate => {
                 if !self.issue_dated(p.text.clone()) {
                     self.prompt = Some(Prompt {

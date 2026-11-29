@@ -27,6 +27,7 @@ mod markup_extras;
 mod markuplist;
 mod markups;
 mod panel;
+mod comments;
 mod costs;
 mod history;
 mod projects;
@@ -413,6 +414,8 @@ pub struct App {
     history: Option<history::SheetHistory>,
     /// Bumped whenever a takeoff is saved (cost of change is recomputed).
     takeoff_gen: u64,
+    /// A comment to select once its file has opened (project search).
+    pending_focus: Option<(PathBuf, u32, u64)>,
     pub pending_sheet_save: Option<extras::SheetJob>,
     /// Save-a-copy request: Some((with takeoffs, flattened)).
     pub pending_pdf_save: Option<(bool, bool)>,
@@ -841,6 +844,7 @@ impl App {
             report_jump: None,
             history: None,
             takeoff_gen: 0,
+            pending_focus: None,
             pending_sheet_save: None,
             pending_pdf_save: None,
             pending_print: false,
@@ -1598,6 +1602,7 @@ impl App {
                     self.save_session();
                     self.open_next_queued();
                     self.try_report_jump();
+                    self.apply_pending_focus();
                 }
                 Msg::OpenFailed { doc_id, path, error } => {
                     let needs_pw = error == crate::pdfium::NEEDS_PASSWORD;
