@@ -281,44 +281,55 @@ impl App {
         self.project.as_ref().is_some_and(|p| !p.running.is_empty())
     }
 
-    /// Add a carry to the new sheet's takeoff: the open drawing's, a
-    /// parked tab's, or the takeoff file next to the PDF.
+    /// Add a carry to the new sheet's takeoff.
     fn apply_carry(&mut self, c: &CarryPlan) -> crate::carry::CarryCount {
+        self.with_takeoff(&c.target, |t| {
+            let n = crate::carry::apply(t, c.page, &c.carried, &c.from);
+            (n, n.measures + n.markups > 0)
+        })
+    }
+
+    /// Change a drawing's takeoff wherever it lives: the open drawing, a
+    /// parked tab, or the file next to the PDF (created if needed). `f`
+    /// returns its result and whether it changed anything (then it's saved).
+    pub(super) fn with_takeoff<R>(&mut self, pdf: &Path, f: impl FnOnce(&mut crate::takeoff::Takeoff) -> (R, bool)) -> R {
         use crate::takeoff::Takeoff;
-        if self.doc.as_ref().is_some_and(|d| same_path(&d.path, &c.target)) {
-            let n = crate::carry::apply(&mut self.takeoff, c.page, &c.carried, &c.from);
-            if n.measures + n.markups > 0 {
+        if self.doc.as_ref().is_some_and(|d| same_path(&d.path, pdf)) {
+            let (r, changed) = f(&mut self.takeoff);
+            if changed {
                 self.save_takeoff();
                 self.invalidate();
             }
-            return n;
+            return r;
         }
-        for t in self.tabs.iter_mut().flatten() {
-            if t.doc.as_ref().is_some_and(|d| same_path(&d.path, &c.target)) {
-                let n = crate::carry::apply(&mut t.takeoff, c.page, &c.carried, &c.from);
-                if n.measures + n.markups > 0 {
-                    let path = t.takeoff_path.clone().unwrap_or_else(|| Takeoff::sidecar_path(&c.target));
-                    if t.takeoff.save(&path).is_ok() {
-                        t.takeoff_path = Some(path);
-                    }
+        if let Some(t) = self.tabs.iter_mut().flatten().find(|t| t.doc.as_ref().is_some_and(|d| same_path(&d.path, pdf))) {
+            let (r, changed) = f(&mut t.takeoff);
+            if changed {
+                self.takeoff_gen += 1;
+                let path = t.takeoff_path.clone().unwrap_or_else(|| Takeoff::sidecar_path(pdf));
+                if t.takeoff.save(&path).is_ok() {
+                    t.takeoff_path = Some(path);
                 }
-                return n;
             }
+            return r;
         }
-        let side = Takeoff::sidecar_path(&c.target);
-        let fallback = super::tools::local_dir().map(|d| Takeoff::fallback_path(&c.target, &d));
+        let side = Takeoff::sidecar_path(pdf);
+        let fallback = super::tools::local_dir().map(|d| Takeoff::fallback_path(pdf, &d));
         let mut t = Takeoff::load(&side)
             .or_else(|| fallback.as_ref().and_then(|f| Takeoff::load(f)))
             .unwrap_or_else(|| Takeoff { units: self.settings.units_default, ..Takeoff::new() });
-        let n = crate::carry::apply(&mut t, c.page, &c.carried, &c.from);
-        if n.measures + n.markups > 0 && t.save(&side).is_err() {
-            if let Some(f) = fallback {
-                if let Err(e) = t.save(&f) {
-                    self.status = Some(format!("Could not save the carried takeoff: {e}"));
+        let (r, changed) = f(&mut t);
+        if changed {
+            self.takeoff_gen += 1;
+            if t.save(&side).is_err() {
+                if let Some(fb) = fallback {
+                    if let Err(e) = t.save(&fb) {
+                        self.status = Some(format!("Could not save the takeoff: {e}"));
+                    }
                 }
             }
         }
-        n
+        r
     }
 
     // ------------------------------------------------------- jumping in

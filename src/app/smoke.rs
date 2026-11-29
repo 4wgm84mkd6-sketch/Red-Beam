@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 32] = [
+const STEPS: [&str; 33] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -51,6 +51,7 @@ const STEPS: [&str; 32] = [
     "30-cloud-check",
     "31-sheet-history",
     "32-history-first",
+    "33-cost-of-change",
 ];
 
 pub struct Smoke {
@@ -760,6 +761,59 @@ impl App {
             "32-history-first" => {
                 // Scrub back to the first version.
                 self.history_step(-1);
+            }
+            "33-cost-of-change" => {
+                // Price the walls ($10/LF) in every issue's takeoff and add a
+                // 50' wall to the CD set's S-201: +50 LF, +$500 since Bulletin 1.
+                let Some(p) = &self.project else { return };
+                let folder = p.folder();
+                let cd = p.data.issues.last().map(|i| i.id);
+                self.settings.units_default = crate::takeoff::Units::DecimalFeet;
+                for f in ["sample-set-rev1.pdf", "sample-bulletin.pdf", "sample-cd.pdf"] {
+                    let path = folder.join(f);
+                    let extra = f == "sample-cd.pdf";
+                    self.with_takeoff(&path, |t| {
+                        let g = t.ensure_group("General");
+                        if let Some(g) = t.groups.iter_mut().find(|x| x.name == g) {
+                            g.prices.per_lf = Some(10.0);
+                        }
+                        if extra {
+                            t.next_id += 1;
+                            let id = t.next_id;
+                            if let Some(mut m) = t.items.iter().find(|m| m.sheet == 2 && m.kind == crate::takeoff::Kind::Length).cloned() {
+                                m.id = id;
+                                m.source = None;
+                                m.points = vec![[300.0, 900.0], [900.0, 900.0]];
+                                t.items.push(m);
+                            }
+                        }
+                        ((), true)
+                    });
+                }
+                if let Some(p) = self.project.as_mut() {
+                    p.expanded = cd;
+                }
+                self.settings.panel_tab = PanelTab::Project;
+                let rows = cd.and_then(|id| self.cost_of_change(id)).unwrap_or_default();
+                let lines: Vec<String> = rows.iter().map(|g| format!("{}: {} {}", g.group, g.describe(crate::takeoff::Units::DecimalFeet), crate::costdiff::fmt_delta_money(g.d_cost()))).collect();
+                let ok = rows.iter().any(|g| g.group == "General" && (g.d_len() - 600.0).abs() < 1.0 && (g.d_cost() - 500.0).abs() < 0.01 && g.d_area().abs() < 1.0);
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("cost of change CD since Bulletin 1: {}", lines.join("; ")));
+                    if !ok {
+                        sm.note("ERROR: the cost of change is not +50 LF / +$500");
+                    }
+                }
+                if let Some(id) = cd {
+                    let out = folder.join("cost of change.xlsx");
+                    self.export_cost_of_change(id, out.clone());
+                    let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+                    if let Some(sm) = self.smoke.as_mut() {
+                        sm.note(format!("cost of change workbook: {size} bytes"));
+                        if size < 1000 {
+                            sm.note("ERROR: the cost of change workbook was not written");
+                        }
+                    }
+                }
             }
             "29-report-jump" => {
                 // Click the first changed sheet of the CD set's report.

@@ -7,6 +7,7 @@ compile_error!("Red-Beam is a Windows application (it uses Direct2D and Windows.
 mod app;
 mod carry;
 mod clouds;
+mod costdiff;
 mod crash;
 mod diff;
 mod fill;
@@ -214,7 +215,7 @@ fn save_dialog(hwnd: HWND, default_name: &str, kind: app::ExportKind) -> Option<
     unsafe {
         let dlg: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let (filters, ext) = match kind {
-            app::ExportKind::Excel | app::ExportKind::MarkupsExcel => ([COMDLG_FILTERSPEC { pszName: w!("Excel workbook"), pszSpec: w!("*.xlsx") }], w!("xlsx")),
+            app::ExportKind::Excel | app::ExportKind::MarkupsExcel | app::ExportKind::CostOfChange(_) => ([COMDLG_FILTERSPEC { pszName: w!("Excel workbook"), pszSpec: w!("*.xlsx") }], w!("xlsx")),
             app::ExportKind::Csv | app::ExportKind::MarkupsCsv => ([COMDLG_FILTERSPEC { pszName: w!("CSV (opens in Excel)"), pszSpec: w!("*.csv") }], w!("csv")),
             app::ExportKind::MarkupsPdf | app::ExportKind::IssueReport(_) => ([COMDLG_FILTERSPEC { pszName: w!("PDF"), pszSpec: w!("*.pdf") }], w!("pdf")),
         };

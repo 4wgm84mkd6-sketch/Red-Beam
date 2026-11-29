@@ -50,6 +50,11 @@ pub struct OpenProject {
     pub running: std::collections::HashMap<u64, super::report::Running>,
     /// Report thumbnails per (issue, sheet key).
     pub thumbs: std::collections::HashMap<(u64, String), super::report::Thumb>,
+    /// Issue each issue's cost of change is measured from (default: the
+    /// one before).
+    pub cost_base: std::collections::HashMap<u64, u64>,
+    /// Cost of change, computed when shown.
+    pub costs: super::costs::CostCache,
 }
 
 impl OpenProject {
@@ -89,6 +94,12 @@ pub enum PRow {
     /// Change `k` of changed sheet `n`.
     ReportChip(u64, usize, usize),
     ExportReport(u64),
+    /// "Cost of change since ... ▾" (click: choose the issue to compare with).
+    CostHeader(u64, String),
+    /// Group `n` of issue's cost of change.
+    CostRow(u64, usize),
+    CostTotal(String),
+    ExportCost(u64),
 }
 
 impl App {
@@ -207,6 +218,32 @@ impl App {
                     }
                     if self.report_of(iss.id).is_some_and(|(_, prog)| prog.is_none()) {
                         rows.push((PRow::ExportReport(iss.id), RectF::new(c.l + 24.0 * s, y, c.l + 190.0 * s, y + 26.0 * s)));
+                        y += 34.0 * s;
+                    }
+                }
+                // Cost of change: takeoff quantities, this set vs an earlier one.
+                if let (Some(base), Some(groups)) = (self.cost_base(iss.id).and_then(|b| p.data.issue(b)), self.cost_of_change(iss.id)) {
+                    y += 4.0 * s;
+                    rows.push((PRow::CostHeader(iss.id, format!("Cost of change since {} \u{25BE}", base.name)), RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + 28.0 * s)));
+                    y += 30.0 * s;
+                    let changed: Vec<usize> = groups.iter().enumerate().filter(|(_, g)| !g.unchanged()).map(|(k, _)| k).collect();
+                    for k in &changed {
+                        rows.push((PRow::CostRow(iss.id, *k), RectF::new(c.l + 20.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
+                        y += 24.0 * s;
+                    }
+                    let total = if groups.is_empty() {
+                        "No takeoffs on these sets yet".to_string()
+                    } else if changed.is_empty() {
+                        "Takeoff quantities unchanged".to_string()
+                    } else if groups.iter().any(|g| g.priced()) {
+                        format!("Total  {}", crate::costdiff::fmt_delta_money(groups.iter().map(|g| g.d_cost()).sum()))
+                    } else {
+                        "Add unit prices to the groups to see the cost".to_string()
+                    };
+                    rows.push((PRow::CostTotal(total), RectF::new(c.l + 20.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
+                    y += 26.0 * s;
+                    if !groups.is_empty() {
+                        rows.push((PRow::ExportCost(iss.id), RectF::new(c.l + 24.0 * s, y, c.l + 236.0 * s, y + 26.0 * s)));
                         y += 34.0 * s;
                     }
                 }
@@ -340,6 +377,20 @@ impl App {
                     self.text(&(k + 1).to_string(), &self.fonts.ui_center, r, TEXT);
                 }
                 PRow::ExportReport(_) => button("Export report (PDF)\u{2026}"),
+                PRow::ExportCost(_) => button("Export cost of change (Excel)\u{2026}"),
+                PRow::CostHeader(_, t) => {
+                    self.fill(&RectF::new(r.l, r.t, r.r, r.t + 1.0), 0x4a4f55, 1.0);
+                    self.text(t, &self.fonts.perf, &RectF::new(r.l, r.t + 6.0 * s, r.r, r.b), if hover(r) { ACCENT } else { TEXT });
+                }
+                PRow::CostRow(id, k) => {
+                    let Some(g) = self.cost_of_change(*id).and_then(|v| v.get(*k).cloned()) else { continue };
+                    self.fill(&RectF::new(r.l, r.t + 6.0 * s, r.l + 10.0 * s, r.t + 16.0 * s), g.color, 1.0);
+                    self.text(&g.group, &self.fonts.small, &RectF::new(r.l + 16.0 * s, r.t + 3.0 * s, r.l + 110.0 * s, r.b), TEXT);
+                    let money = if g.priced() { crate::costdiff::fmt_delta_money(g.d_cost()) } else { String::new() };
+                    self.text(&g.describe(self.settings.units_default), &self.fonts.small, &RectF::new(r.l + 112.0 * s, r.t + 3.0 * s, r.r - 84.0 * s, r.b), TEXT_DIM);
+                    self.text(&money, &self.fonts.ui_right, &RectF::new(r.r - 90.0 * s, r.t, r.r - 2.0 * s, r.b), if g.d_cost() > 0.0 { 0xf0a050 } else { 0x5cc46a });
+                }
+                PRow::CostTotal(t) => self.text(t, &self.fonts.ui, &RectF::new(r.l + 16.0 * s, r.t, r.r - 2.0 * s, r.b), TEXT),
                 PRow::ToggleSame(n) => {
                     let show = self.project.as_ref().is_some_and(|p| p.show_same);
                     let t = if show { "Hide unchanged sheets".to_string() } else { format!("Show {n} unchanged sheets") };
@@ -407,6 +458,9 @@ impl App {
             PRow::ReportSheet(id, n) => self.open_report_change(id, n, 0),
             PRow::ReportChip(id, n, k) => self.open_report_change(id, n, k),
             PRow::ExportReport(id) => self.pending_export = Some(super::tools::ExportKind::IssueReport(id)),
+            PRow::ExportCost(id) => self.pending_export = Some(super::tools::ExportKind::CostOfChange(id)),
+            PRow::CostHeader(id, _) => self.pending_menu = Some(MenuKind::CostBase(id)),
+            PRow::CostRow(..) | PRow::CostTotal(_) => {}
             PRow::ToggleSame(_) => {
                 if let Some(p) = self.project.as_mut() {
                     p.show_same = !p.show_same;
@@ -498,6 +552,8 @@ impl App {
             reading: Vec::new(),
             running: Default::default(),
             thumbs: Default::default(),
+            cost_base: Default::default(),
+            costs: Default::default(),
         });
         self.settings.last_project = Some(path);
         self.settings.panel_open = true;
@@ -511,6 +567,7 @@ impl App {
 
     pub(super) fn save_project(&mut self) {
         let Some(p) = &self.project else { return };
+        p.costs.borrow_mut().clear();
         if let Err(e) = p.data.save(&p.path) {
             self.pending_error = Some(format!("Could not save the project:\n{e}"));
         }

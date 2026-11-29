@@ -48,6 +48,8 @@ pub enum ExportKind {
     MarkupsPdf,
     /// The issue report of a project issue (PDF).
     IssueReport(u64),
+    /// Cost of change of a project issue (Excel).
+    CostOfChange(u64),
 }
 
 /// Parse a typed price: `3.25`, `$3.25`, `1,250` (blank clears).
@@ -171,6 +173,8 @@ pub enum MenuKind {
     AddIssue,
     /// Phase of the issue being added.
     IssuePhase,
+    /// Which issue an issue's cost of change is measured from.
+    CostBase(u64),
     /// Right-click on a measurement: maybe on one of its points
     /// (ring 0 = outline, ring k = cut-out k-1) or inside a cut-out.
     Context { id: u64, vertex: Option<(usize, usize)>, hole: Option<usize> },
@@ -429,6 +433,7 @@ impl App {
     /// Autosave next to the PDF; fall back to the app-data folder when the
     /// drawing's folder is read-only. The PDF itself is never modified.
     pub(super) fn save_takeoff(&mut self) {
+        self.takeoff_gen += 1;
         let Some(doc) = &self.doc else { return };
         let side = Takeoff::sidecar_path(&doc.path);
         let target = self.takeoff_path.clone().unwrap_or(side);
@@ -797,6 +802,9 @@ impl App {
         if kind == MenuKind::IssuePhase {
             return self.phase_items();
         }
+        if let MenuKind::CostBase(id) = kind {
+            return self.cost_base_items(id);
+        }
         if kind == MenuKind::MoreTools {
             return vec![
                 item(CMD_MORE, "Rectangle area: two corners\tR", self.tool == Tool::RectArea),
@@ -943,6 +951,7 @@ impl App {
             | MenuKind::MarkupMore
             | MenuKind::AddIssue
             | MenuKind::IssuePhase
+            | MenuKind::CostBase(_)
             | MenuKind::Symbol => {
                 Vec::new()
             }
@@ -1074,6 +1083,10 @@ impl App {
             self.phase_result(cmd);
             return;
         }
+        if let MenuKind::CostBase(id) = kind {
+            self.cost_base_result(id, cmd);
+            return;
+        }
         if kind == MenuKind::MoreTools {
             let (tool, hint) = match cmd {
                 CMD_MORE => (Tool::RectArea, "Rectangle area: click two opposite corners"),
@@ -1175,6 +1188,7 @@ impl App {
             | MenuKind::MarkupMore
             | MenuKind::AddIssue
             | MenuKind::IssuePhase
+            | MenuKind::CostBase(_)
             | MenuKind::Symbol => {}
         }
         self.invalidate();
@@ -1414,6 +1428,7 @@ impl App {
         match kind {
             ExportKind::MarkupsExcel | ExportKind::MarkupsCsv | ExportKind::MarkupsPdf => self.export_markup_report(kind, path),
             ExportKind::IssueReport(id) => self.export_issue_report(id, path),
+            ExportKind::CostOfChange(id) => self.export_cost_of_change(id, path),
             ExportKind::Csv => self.export_csv(path),
             ExportKind::Excel => {
                 let title = self
@@ -1463,6 +1478,11 @@ impl App {
             ExportKind::MarkupsExcel => format!("{stem} markups.xlsx"),
             ExportKind::MarkupsCsv => format!("{stem} markups.csv"),
             ExportKind::MarkupsPdf => format!("{stem} markups.pdf"),
+            ExportKind::CostOfChange(id) => {
+                let p = self.project.as_ref();
+                let iss = p.and_then(|p| p.data.issue(id)).map(|i| i.name.clone()).unwrap_or_default();
+                format!("{} {iss} cost of change.xlsx", p.map(|p| p.data.name.clone()).unwrap_or_default())
+            }
             ExportKind::IssueReport(id) => {
                 let p = self.project.as_ref();
                 let iss = p.and_then(|p| p.data.issue(id)).map(|i| i.name.clone()).unwrap_or_default();

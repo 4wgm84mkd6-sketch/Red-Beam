@@ -27,6 +27,7 @@ mod markup_extras;
 mod markuplist;
 mod markups;
 mod panel;
+mod costs;
 mod history;
 mod projects;
 mod report;
@@ -410,6 +411,8 @@ pub struct App {
     report_ch: report::ReportChannel,
     report_jump: Option<report::ReportJump>,
     history: Option<history::SheetHistory>,
+    /// Bumped whenever a takeoff is saved (cost of change is recomputed).
+    takeoff_gen: u64,
     pub pending_sheet_save: Option<extras::SheetJob>,
     /// Save-a-copy request: Some((with takeoffs, flattened)).
     pub pending_pdf_save: Option<(bool, bool)>,
@@ -837,6 +840,7 @@ impl App {
             report_ch: report::ReportChannel::new(),
             report_jump: None,
             history: None,
+            takeoff_gen: 0,
             pending_sheet_save: None,
             pending_pdf_save: None,
             pending_print: false,

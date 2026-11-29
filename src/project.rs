@@ -333,6 +333,16 @@ impl Project {
             .collect()
     }
 
+    /// The whole set as it stands with issue `id` (its sheets replacing or
+    /// joining the ones before, as in `current_set_before`).
+    pub fn set_at(&self, id: u64) -> Vec<SheetRef> {
+        match self.issues.iter().position(|i| i.id == id) {
+            Some(k) if k + 1 < self.issues.len() => self.current_set_before(self.issues[k + 1].id),
+            Some(_) => self.current_set_before(u64::MAX),
+            None => Vec::new(),
+        }
+    }
+
     /// The current version of every sheet just before issue `id`: later
     /// issues replace earlier sheets with the same number; a full set
     /// drops sheets it doesn't contain.
