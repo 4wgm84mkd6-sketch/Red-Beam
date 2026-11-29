@@ -179,6 +179,9 @@ struct State {
     hide_annots: HashSet<u64>,
     /// PDF layers hidden per document.
     hidden_layers: HashMap<u64, Vec<String>>,
+    /// What the worker is doing right now, and since when (for the status
+    /// bar and the F2 readout, so a long job is never a silent blank).
+    activity: Option<(String, Instant)>,
     quit: bool,
 }
 
@@ -264,6 +267,11 @@ impl Pool {
     pub fn busy(&self) -> usize {
         self.shared.m.lock().unwrap().in_progress.len()
     }
+
+    /// The job running now and how long it has been going.
+    pub fn activity(&self) -> Option<(String, Duration)> {
+        self.shared.m.lock().unwrap().activity.as_ref().map(|(w, t)| (w.clone(), t.elapsed()))
+    }
 }
 
 impl Drop for Pool {
@@ -324,6 +332,15 @@ fn next_task(shared: &Shared, tried: &HashSet<u64>, loaded: &HashSet<u64>) -> Op
                 let parallel = s.in_progress.len();
                 let flag = Arc::new(AtomicBool::new(false));
                 s.running.insert(j.key(), (flag.clone(), j.is_background()));
+                let what = match j.kind {
+                    JobKind::Base => "drawing the whole sheet",
+                    JobKind::Detail => "drawing the view",
+                    JobKind::Thumb => "drawing a thumbnail",
+                    JobKind::Text => "reading the text",
+                    JobKind::Geometry => "reading the line work",
+                    JobKind::Diff => "finding changes",
+                };
+                s.activity = Some((format!("sheet {}: {what}", j.page + 1), Instant::now()));
                 return Some(Task::Render(j, parallel, flag));
             }
         }
@@ -650,6 +667,9 @@ fn ocr_page(doc: &mut pdfium::Document, job: &Job, size: (f32, f32), cancel: &At
     while y0 < size.1 {
         let mut x0 = 0.0f32;
         while x0 < size.0 {
+            if cancel.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
             let src = RectF::new(x0, y0, (x0 + tile).min(size.0), (y0 + tile).min(size.1));
             let (w, h) = ((src.w() * scale).ceil().max(1.0) as u32, (src.h() * scale).ceil().max(1.0) as u32);
             let tj = Job { doc_id: job.doc_id, page: job.page, kind: JobKind::Base, prefetch: false, src, w, h, scale, pair: None };
@@ -766,9 +786,15 @@ fn run(index: usize, shared: Arc<Shared>, gpu: GpuChoice, tx: Sender<Msg>, hwnd:
                             let size = sizes.get(job.page as usize).copied().unwrap_or((1.0, 1.0));
                             layers = doc.layer_names(job.page, &cancel);
                             match doc.words(job.page, size, &cancel) {
-                                // No text layer (a scan): read it with OCR.
-                                Ok(Some(w)) if w.len() < 3 && crate::ocr::available() => {
+                                // No text layer and a picture on the sheet (a
+                                // scan): read it with OCR. Sheets whose text was
+                                // exported as lines are left alone (OCR on a big
+                                // vector sheet takes minutes for little gain).
+                                Ok(Some(w)) if w.len() < 3 && crate::ocr::available() && doc.has_images(job.page) => {
                                     ocr_used = true;
+                                    if let Ok(mut s) = shared.m.lock() {
+                                        s.activity = Some((format!("sheet {}: reading a scanned sheet (OCR)", job.page + 1), Instant::now()));
+                                    }
                                     match ocr_page(doc, &job, size, &cancel) {
                                         Ok(Some(o)) => Some(Ok(o)),
                                         Ok(None) => None,
@@ -832,6 +858,7 @@ fn run(index: usize, shared: Arc<Shared>, gpu: GpuChoice, tx: Sender<Msg>, hwnd:
                     let mut s = shared.m.lock().unwrap();
                     s.in_progress.remove(&job.key());
                     s.running.remove(&job.key());
+                    s.activity = None;
                     if job.is_background() {
                         s.bg_running -= 1;
                     } else {

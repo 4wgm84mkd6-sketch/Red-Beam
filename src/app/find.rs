@@ -51,7 +51,9 @@ impl App {
         self.invalidate();
     }
 
-    /// Text extraction wanted: the current sheet first, then the rest.
+    /// Text extraction wanted: the current sheet first, then the rest. All
+    /// of it is background work: drawing the sheet on screen always comes
+    /// first and interrupts it.
     pub(super) fn text_jobs(&self) -> Vec<Job> {
         let Some(doc) = &self.doc else { return Vec::new() };
         if self.worker.engine != Engine::Pdfium {
@@ -67,7 +69,7 @@ impl App {
                 doc_id: doc.id,
                 page: p,
                 kind: JobKind::Text,
-                prefetch: p != cur,
+                prefetch: true,
                 src: RectF::default(),
                 w: 0,
                 h: 0,

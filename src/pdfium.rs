@@ -562,6 +562,29 @@ impl Document {
         }
     }
 
+    /// Whether a sheet holds any picture (forms included): scans do,
+    /// vector drawings with outlined text usually don't.
+    pub fn has_images(&mut self, page: u32) -> bool {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let Ok(p) = self.page(page) else { return false };
+            let lib = self.lib;
+            let mut stack: Vec<Obj> = (0..(lib.page_count_objects)(p)).map(|i| (lib.page_get_object)(p, i)).collect();
+            while let Some(obj) = stack.pop() {
+                match (lib.obj_get_type)(obj) {
+                    3 => return true,
+                    OBJ_FORM => {
+                        for i in 0..(lib.form_count_objects)(obj).max(0) as u32 {
+                            stack.push((lib.form_get_object)(obj, i));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+    }
+
     /// Hide these PDF layers. Loaded pages are dropped so they reload (from
     /// the unchanged file content) without the hidden layers' objects.
     pub fn set_hidden_layers(&mut self, layers: &[String]) {

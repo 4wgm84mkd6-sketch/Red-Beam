@@ -1508,11 +1508,16 @@ impl App {
         }
         // 5. Thumbnails for the visible part of the Pages panel.
         jobs.extend(self.thumb_jobs());
-        // 6. Text of every sheet (names, search, links): this sheet first.
-        let text = self.text_jobs();
-        let (now, later): (Vec<Job>, Vec<Job>) = text.into_iter().partition(|j| !j.prefetch);
-        jobs.splice(0..0, now);
-        jobs.extend(later);
+        // 6. Text of every sheet (names, search, links): this sheet's right
+        // after its own images, the rest last. Never ahead of the drawing.
+        let mut text = self.text_jobs();
+        let first = if text.first().is_some_and(|j| j.page == doc.current) { Some(text.remove(0)) } else { None };
+        if let Some(t) = first {
+            let after = jobs.iter().position(|j| j.kind == JobKind::Base && j.doc_id == doc.id && j.page == doc.current).map(|i| i + 1).unwrap_or(0);
+            let after = after.max(jobs.iter().take_while(|j| !j.is_background()).count());
+            jobs.insert(after.min(jobs.len()), t);
+        }
+        jobs.extend(text);
         jobs.retain(|j| !self.failed.contains(&j.key()));
         self.worker.set_jobs(jobs);
     }
@@ -2243,7 +2248,11 @@ impl App {
         }
         let mut right = String::new();
         if self.busy() {
-            right.push_str("Rendering\u{2026}   ");
+            // Say what's taking long, so a slow sheet never looks broken.
+            match self.worker.activity().filter(|(_, t)| t.as_secs_f32() >= 2.0) {
+                Some((what, t)) => right.push_str(&format!("{what}\u{2026} {}s   ", t.as_secs())),
+                None => right.push_str("Rendering\u{2026}   "),
+            }
         }
         if let Some(st) = &self.status {
             right.push_str(&format!("\u{26A0} {st}   "));
@@ -2299,12 +2308,16 @@ impl App {
         let cache_mb: u64 = (self.bases.values().map(|c| c.job.bytes()).sum::<u64>()
             + self.details.iter().map(|c| c.job.bytes()).sum::<u64>())
             >> 20;
+        let working = match self.worker.activity() {
+            Some((w, t)) => format!("{w} ({:.1} s)", t.as_secs_f32()),
+            None => "nothing".into(),
+        };
         let last = match self.last_render {
             Some((ms, w, h)) => format!("{ms:.0} ms  ({w}\u{00D7}{h} px)"),
             None => "\u{2014}".into(),
         };
         let txt = format!(
-            "Version\tRed-Beam {}\nPDF engine\t{}   \u{2014} F4 to switch\nFrame rate\t{fps}\nFrame CPU time\t{:.1} ms\nGPU\t{}\nVideo memory\t{vram}\nRender workers\t{} ({} busy)\nCached on GPU\t{} sheets + {} sharp views ({cache_mb} MB)\nLast sharp render\t{last}\n\nRecent renders (newest first):\n{}",
+            "Version\tRed-Beam {}\nPDF engine\t{}   \u{2014} F4 to switch\nFrame rate\t{fps}\nFrame CPU time\t{:.1} ms\nGPU\t{}\nVideo memory\t{vram}\nRender workers\t{} ({} busy)\nWorking on\t{working}\nCached on GPU\t{} sheets + {} sharp views ({cache_mb} MB)\nLast sharp render\t{last}\n\nRecent renders (newest first):\n{}",
             update::build_label(),
             self.worker.engine.name(),
             self.paint_ms,
