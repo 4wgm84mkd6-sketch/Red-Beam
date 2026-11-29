@@ -1,0 +1,348 @@
+//! Projects: a drawing set's history. A project is a small JSON file in the
+//! project folder listing each issue of the drawings (DD set, 100% CD,
+//! Bulletin 4, ...) with its date, phase and PDF files, and the sheets each
+//! issue contains (number and title, read from the PDFs). Sheets are lined
+//! up across issues by their number, which gives each issue's sheet
+//! register: what was added, removed or renamed. Pure logic, testable.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::sheets::{natural_key, normalize};
+
+/// Design / construction phase of an issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Phase {
+    Concept,
+    SD,
+    DD,
+    #[default]
+    CD,
+    Permit,
+    Bid,
+    Bulletin,
+    Asi,
+    Addendum,
+    Rfi,
+    Other,
+}
+
+impl Phase {
+    pub const ALL: [Phase; 11] =
+        [Phase::Concept, Phase::SD, Phase::DD, Phase::CD, Phase::Permit, Phase::Bid, Phase::Bulletin, Phase::Asi, Phase::Addendum, Phase::Rfi, Phase::Other];
+    pub fn name(self) -> &'static str {
+        match self {
+            Phase::Concept => "Concept",
+            Phase::SD => "Schematic design (SD)",
+            Phase::DD => "Design development (DD)",
+            Phase::CD => "Construction documents (CD)",
+            Phase::Permit => "Permit",
+            Phase::Bid => "Bid / tender",
+            Phase::Bulletin => "Bulletin",
+            Phase::Asi => "ASI",
+            Phase::Addendum => "Addendum",
+            Phase::Rfi => "RFI response",
+            Phase::Other => "Other",
+        }
+    }
+    pub fn short(self) -> &'static str {
+        match self {
+            Phase::Concept => "Concept",
+            Phase::SD => "SD",
+            Phase::DD => "DD",
+            Phase::CD => "CD",
+            Phase::Permit => "Permit",
+            Phase::Bid => "Bid",
+            Phase::Bulletin => "Bulletin",
+            Phase::Asi => "ASI",
+            Phase::Addendum => "Addendum",
+            Phase::Rfi => "RFI",
+            Phase::Other => "Other",
+        }
+    }
+}
+
+/// One sheet of an issue: where it is and what it's called.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SheetRef {
+    /// PDF file, relative to the project folder when inside it.
+    pub file: PathBuf,
+    /// 0-based page in that file.
+    pub page: u32,
+    #[serde(default)]
+    pub number: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+}
+
+impl SheetRef {
+    /// Matching key: the normalized sheet number, else file + page.
+    pub fn key(&self) -> String {
+        match &self.number {
+            Some(n) => normalize(n),
+            None => format!("{}#{}", self.file.display(), self.page + 1),
+        }
+    }
+    pub fn label(&self) -> String {
+        match (&self.number, &self.title) {
+            (Some(n), Some(t)) => format!("{n}  {t}"),
+            (Some(n), None) => n.clone(),
+            (None, Some(t)) => format!("{} p{}  {t}", file_name(&self.file), self.page + 1),
+            (None, None) => format!("{} p{}", file_name(&self.file), self.page + 1),
+        }
+    }
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Issue {
+    pub id: u64,
+    pub name: String,
+    /// "YYYY-MM-DD".
+    pub date: String,
+    pub phase: Phase,
+    pub files: Vec<PathBuf>,
+    /// Sheets read from the files (empty until read).
+    #[serde(default)]
+    pub sheets: Vec<SheetRef>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Project {
+    pub name: String,
+    pub issues: Vec<Issue>,
+    #[serde(default)]
+    pub next_id: u64,
+}
+
+/// What happened to a sheet in an issue, compared with the issue before.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Added(SheetRef),
+    Removed(SheetRef),
+    /// Same number, new title.
+    Renamed { old: SheetRef, new: SheetRef },
+    Same(SheetRef),
+}
+
+impl Change {
+    pub fn sheet(&self) -> &SheetRef {
+        match self {
+            Change::Added(s) | Change::Removed(s) | Change::Same(s) => s,
+            Change::Renamed { new, .. } => new,
+        }
+    }
+}
+
+impl Project {
+    pub const EXT: &'static str = "redbeam-project.json";
+
+    pub fn new(name: &str) -> Project {
+        Project { name: name.to_string(), issues: Vec::new(), next_id: 0 }
+    }
+
+    pub fn load(path: &Path) -> Result<Project, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        serde_json::from_str(&text).map_err(|e| format!("{} isn't a Red-Beam project: {e}", path.display()))
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let tmp = path.with_extension("json.tmp");
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    }
+
+    /// Add an issue; files under `folder` are stored relative to it.
+    pub fn add_issue(&mut self, folder: &Path, name: &str, date: &str, phase: Phase, files: Vec<PathBuf>) -> u64 {
+        self.next_id += 1;
+        let files = files.into_iter().map(|f| f.strip_prefix(folder).map(Path::to_path_buf).unwrap_or(f)).collect();
+        self.issues.push(Issue { id: self.next_id, name: name.to_string(), date: date.to_string(), phase, files, sheets: Vec::new() });
+        self.sort();
+        self.next_id
+    }
+
+    /// Issues oldest first (by date, then the order they were added).
+    pub fn sort(&mut self) {
+        self.issues.sort_by(|a, b| (&a.date, a.id).cmp(&(&b.date, b.id)));
+    }
+
+    pub fn issue(&self, id: u64) -> Option<&Issue> {
+        self.issues.iter().find(|i| i.id == id)
+    }
+
+    /// The issue before `id` (by date), if any.
+    pub fn previous(&self, id: u64) -> Option<&Issue> {
+        let i = self.issues.iter().position(|x| x.id == id)?;
+        i.checked_sub(1).map(|j| &self.issues[j])
+    }
+
+    /// Sheet register of issue `id` against the one before it. An issue
+    /// that is a partial set (bulletin, ASI, addendum, RFI) only reports
+    /// the sheets it contains: missing ones aren't "removed".
+    pub fn register(&self, id: u64) -> Vec<Change> {
+        let Some(cur) = self.issue(id) else { return Vec::new() };
+        let partial = matches!(cur.phase, Phase::Bulletin | Phase::Asi | Phase::Addendum | Phase::Rfi);
+        let prev = self.current_set_before(id);
+        let mut out = Vec::new();
+        for s in &cur.sheets {
+            match prev.iter().find(|p| p.key() == s.key()) {
+                None => out.push(Change::Added(s.clone())),
+                Some(p) if p.title.as_deref().map(str::to_lowercase) != s.title.as_deref().map(str::to_lowercase) && s.title.is_some() => {
+                    out.push(Change::Renamed { old: p.clone(), new: s.clone() })
+                }
+                Some(_) => out.push(Change::Same(s.clone())),
+            }
+        }
+        if !partial {
+            for p in &prev {
+                if !cur.sheets.iter().any(|s| s.key() == p.key()) {
+                    out.push(Change::Removed(p.clone()));
+                }
+            }
+        }
+        out.sort_by_key(|a| natural_key(&a.sheet().label()));
+        out
+    }
+
+    /// The current version of every sheet just before issue `id`: later
+    /// issues replace earlier sheets with the same number; a full set
+    /// drops sheets it doesn't contain.
+    pub fn current_set_before(&self, id: u64) -> Vec<SheetRef> {
+        let mut set: Vec<SheetRef> = Vec::new();
+        for iss in &self.issues {
+            if iss.id == id {
+                break;
+            }
+            let partial = matches!(iss.phase, Phase::Bulletin | Phase::Asi | Phase::Addendum | Phase::Rfi);
+            if !partial {
+                set.clear();
+            }
+            for s in &iss.sheets {
+                set.retain(|x| x.key() != s.key());
+                set.push(s.clone());
+            }
+        }
+        set
+    }
+
+    /// Every version of a sheet (by number) across the issues, oldest
+    /// first: (issue, sheet).
+    #[allow(dead_code)] // sheet history view (build 3.4)
+    pub fn history(&self, number: &str) -> Vec<(&Issue, &SheetRef)> {
+        let key = normalize(number);
+        self.issues.iter().flat_map(|i| i.sheets.iter().filter(|s| s.number.as_deref().map(normalize) == Some(key.clone())).map(move |s| (i, s))).collect()
+    }
+}
+
+/// The phase an issue's name suggests ("Bulletin 4" -> Bulletin).
+pub fn guess_phase(name: &str) -> Phase {
+    let n = name.to_lowercase();
+    let has = |w: &str| n.split(|c: char| !c.is_alphanumeric()).any(|t| t == w);
+    if n.contains("bulletin") {
+        Phase::Bulletin
+    } else if has("asi") {
+        Phase::Asi
+    } else if n.contains("addend") {
+        Phase::Addendum
+    } else if has("rfi") {
+        Phase::Rfi
+    } else if n.contains("permit") {
+        Phase::Permit
+    } else if has("bid") || n.contains("tender") {
+        Phase::Bid
+    } else if has("dd") || n.contains("design development") {
+        Phase::DD
+    } else if has("sd") || n.contains("schematic") {
+        Phase::SD
+    } else if n.contains("concept") {
+        Phase::Concept
+    } else {
+        Phase::CD
+    }
+}
+
+/// Today's date as "YYYY-MM-DD" (UTC).
+pub fn today() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    crate::markup::date(secs)
+}
+
+/// Accept "2026-11-29", "2026-11-9", "11/29/2026" or "11/29/26".
+pub fn parse_date(s: &str) -> Option<String> {
+    let s = s.trim();
+    let nums: Vec<u32> = s.split(['-', '/', '.']).map(|p| p.trim().parse().ok()).collect::<Option<_>>()?;
+    let (y, m, d) = match (nums.as_slice(), s.contains('-')) {
+        ([y, m, d], true) if *y > 31 => (*y, *m, *d),
+        ([m, d, y], false) => (if *y < 100 { 2000 + *y } else { *y }, *m, *d),
+        _ => return None,
+    };
+    ((1..=12).contains(&m) && (1..=31).contains(&d) && (1900..2200).contains(&y)).then(|| format!("{y:04}-{m:02}-{d:02}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet(n: &str, t: &str) -> SheetRef {
+        SheetRef { file: "set.pdf".into(), page: 0, number: Some(n.into()), title: Some(t.into()) }
+    }
+
+    #[test]
+    fn registers_across_issues() {
+        let mut p = Project::new("Tower");
+        let dd = p.add_issue(Path::new("C:/Jobs/Tower"), "DD set", "2026-03-01", Phase::DD, vec!["C:/Jobs/Tower/DD/set.pdf".into()]);
+        p.issues.iter_mut().find(|i| i.id == dd).unwrap().sheets = vec![sheet("A-101", "First Floor Plan"), sheet("A-102", "Second Floor Plan"), sheet("A-501", "Details")];
+        let cd = p.add_issue(Path::new("C:/Jobs/Tower"), "100% CD", "2026-06-15", Phase::CD, vec![]);
+        p.issues.iter_mut().find(|i| i.id == cd).unwrap().sheets =
+            vec![sheet("A101", "First Floor Plan"), sheet("A-102", "Level 2 Plan"), sheet("A-103", "Roof Plan")];
+        assert_eq!(p.issue(dd).unwrap().files, vec![PathBuf::from("DD/set.pdf")], "stored relative to the project");
+        let r = p.register(cd);
+        let kinds: Vec<String> = r
+            .iter()
+            .map(|c| match c {
+                Change::Added(s) => format!("+{}", s.number.clone().unwrap()),
+                Change::Removed(s) => format!("-{}", s.number.clone().unwrap()),
+                Change::Renamed { new, .. } => format!("~{}", new.number.clone().unwrap()),
+                Change::Same(s) => format!("={}", s.number.clone().unwrap()),
+            })
+            .collect();
+        assert_eq!(kinds, vec!["=A101", "~A-102", "+A-103", "-A-501"]);
+        // A bulletin replaces only its sheets; nothing is "removed".
+        let b = p.add_issue(Path::new("C:/Jobs/Tower"), "Bulletin 1", "2026-07-01", Phase::Bulletin, vec![]);
+        p.issues.iter_mut().find(|i| i.id == b).unwrap().sheets = vec![sheet("A-103", "Roof Plan")];
+        let r = p.register(b);
+        assert_eq!(r.len(), 1);
+        assert!(matches!(r[0], Change::Same(_)));
+        // History of a sheet, oldest first; issues kept in date order.
+        assert_eq!(p.history("a-103").len(), 2);
+        let early = p.add_issue(Path::new("C:/Jobs/Tower"), "SD", "2026-01-10", Phase::SD, vec![]);
+        assert_eq!(p.issues[0].id, early);
+        assert!(p.previous(early).is_none());
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(parse_date("2026-11-9").as_deref(), Some("2026-11-09"));
+        assert_eq!(parse_date("11/29/2026").as_deref(), Some("2026-11-29"));
+        assert_eq!(parse_date("11/29/26").as_deref(), Some("2026-11-29"));
+        assert_eq!(parse_date("13/01/2026"), None);
+        assert_eq!(parse_date("soon"), None);
+        assert_eq!(today().len(), 10);
+    }
+
+    #[test]
+    fn phases_from_names() {
+        assert_eq!(guess_phase("Bulletin 4"), Phase::Bulletin);
+        assert_eq!(guess_phase("ASI-012"), Phase::Asi);
+        assert_eq!(guess_phase("DD Set"), Phase::DD);
+        assert_eq!(guess_phase("100% CD"), Phase::CD);
+        assert_eq!(guess_phase("Issued for Permit"), Phase::Permit);
+        assert_eq!(guess_phase("Addendum 2"), Phase::Addendum);
+        assert_eq!(guess_phase("Basis"), Phase::CD);
+    }
+}

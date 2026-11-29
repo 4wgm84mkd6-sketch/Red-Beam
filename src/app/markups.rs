@@ -943,6 +943,7 @@ impl App {
     pub(super) fn on_bg_msgs(&mut self) {
         self.on_import_msgs();
         self.on_auto_msgs();
+        self.on_project_msgs();
         while let Ok(m) = self.bg_rx.try_recv() {
             self.status = None;
             match m {

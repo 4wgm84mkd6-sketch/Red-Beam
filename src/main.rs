@@ -15,6 +15,7 @@ mod install;
 mod markup;
 mod ocr;
 mod pdfium;
+mod project;
 mod png;
 mod settings;
 mod sheets;
@@ -55,6 +56,27 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 fn error_box(hwnd: HWND, text: &str) {
     unsafe {
         MessageBoxW(Some(hwnd), &HSTRING::from(text), w!("Red-Beam"), MB_OK | MB_ICONERROR);
+    }
+}
+
+/// New project: pick its folder. Open: pick a .redbeam-project.json.
+fn project_dialog(hwnd: HWND, open: bool) -> Option<PathBuf> {
+    unsafe {
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        if open {
+            let filters = [COMDLG_FILTERSPEC { pszName: w!("Red-Beam projects"), pszSpec: w!("*.redbeam-project.json") }];
+            dlg.SetFileTypes(&filters).ok()?;
+            dlg.SetTitle(w!("Open a Red-Beam project")).ok()?;
+        } else {
+            let opts = dlg.GetOptions().ok()?;
+            dlg.SetOptions(opts | FOS_PICKFOLDERS).ok()?;
+            dlg.SetTitle(w!("Choose the project's folder (where its drawings live)")).ok()?;
+        }
+        dlg.Show(Some(hwnd)).ok()?;
+        let p = dlg.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from)
     }
 }
 
@@ -264,18 +286,18 @@ fn pick_sheets(hwnd: HWND, pick: app::SheetPick) -> Option<(Vec<PathBuf>, Option
             s.map(PathBuf::from)
         };
         match pick {
-            app::SheetPick::Combine => {
+            app::SheetPick::Combine | app::SheetPick::IssueFiles => {
                 let filters = [COMDLG_FILTERSPEC { pszName: w!("PDF drawings"), pszSpec: w!("*.pdf") }];
                 dlg.SetFileTypes(&filters).ok()?;
                 dlg.SetOptions(opts | FOS_ALLOWMULTISELECT).ok()?;
-                dlg.SetTitle(w!("Choose the PDFs to combine (Ctrl+click for several)")).ok()?;
+                dlg.SetTitle(if pick == app::SheetPick::Combine { w!("Choose the PDFs to combine (Ctrl+click for several)") } else { w!("Choose this issue's PDFs (Ctrl+click for several)") }).ok()?;
                 dlg.Show(Some(hwnd)).ok()?;
                 let items = dlg.GetResults().ok()?;
                 let n = items.GetCount().ok()?;
                 let files = (0..n).filter_map(|i| items.GetItemAt(i).ok().and_then(|it| path_of(&it))).collect();
                 Some((files, None))
             }
-            app::SheetPick::Folder => {
+            app::SheetPick::Folder | app::SheetPick::IssueFolder => {
                 dlg.SetOptions(opts | FOS_PICKFOLDERS).ok()?;
                 dlg.SetTitle(w!("Choose a folder of PDF drawings")).ok()?;
                 dlg.Show(Some(hwnd)).ok()?;
@@ -415,6 +437,12 @@ fn after(hwnd: HWND) {
         unsafe {
             MessageBoxW(Some(hwnd), &HSTRING::from(i), w!("Red-Beam"), MB_OK | MB_ICONINFORMATION);
         }
+    }
+    if let Some(open) = with_app(|a| a.pending_project_dialog.take()).flatten() {
+        if let Some(p) = project_dialog(hwnd, open) {
+            with_app(|a| if open { a.open_project(p) } else { a.new_project_in(p) });
+        }
+        repaint(hwnd);
     }
     if let Some(import) = with_app(|a| a.pending_preset_file.take()).flatten() {
         if import {

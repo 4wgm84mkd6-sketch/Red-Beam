@@ -15,7 +15,7 @@ use crate::takeoff::Units;
 use crate::view::RectF;
 use crate::worker::{Engine, Job, JobKind};
 
-const PANEL_W: f32 = 330.0;
+const PANEL_W: f32 = 372.0;
 const TAB_H: f32 = 38.0;
 /// Thumbnails render at this long-edge size (crisp up to ~150% UI scale).
 const THUMB_PX: f32 = 360.0;
@@ -74,17 +74,18 @@ impl App {
         self.settings.panel_open && x < self.left_inset() && y < ch
     }
 
-    fn tab_rects(&self) -> [(PanelTab, RectF, &'static str); 5] {
+    fn tab_rects(&self) -> [(PanelTab, RectF, &'static str); 6] {
         let s = self.s();
         let w = self.left_inset();
-        let tw = (w - 16.0 * s) / 5.0;
+        let tw = (w - 16.0 * s) / 6.0;
         let r = |i: f32| RectF::new(8.0 * s + tw * i, 6.0 * s, 8.0 * s + tw * (i + 1.0) - 2.0 * s, TAB_H * s);
         [
             (PanelTab::Pages, r(0.0), "Pages"),
             (PanelTab::Files, r(1.0), "Files"),
             (PanelTab::Markups, r(2.0), "Markups"),
             (PanelTab::Find, r(3.0), "Find"),
-            (PanelTab::Settings, r(4.0), "Settings"),
+            (PanelTab::Project, r(4.0), "Project"),
+            (PanelTab::Settings, r(5.0), "Settings"),
         ]
     }
 
@@ -100,6 +101,7 @@ impl App {
             PanelTab::Markups => 2,
             PanelTab::Find => 3,
             PanelTab::Settings => 4,
+            PanelTab::Project => 5,
         }
     }
 
@@ -300,6 +302,7 @@ impl App {
             PanelTab::Markups => self.markup_rows(&self.content_rect(), self.scroll()).1,
             PanelTab::Find => self.find_content_height(&self.content_rect(), self.scroll()),
             PanelTab::Settings => self.setting_rows().1,
+            PanelTab::Project => self.project_rows(&self.content_rect(), self.scroll()).1,
         }
     }
 
@@ -413,6 +416,10 @@ impl App {
             PanelTab::Find => {
                 let (c, sc) = (self.content_rect(), self.scroll());
                 self.find_tab_click(&c, sc, x, y);
+            }
+            PanelTab::Project => {
+                let (c, sc) = (self.content_rect(), self.scroll());
+                self.project_tab_click(&c, sc, x, y);
             }
             PanelTab::Settings => {
                 if let Some((id, ..)) = self.setting_rows().0.into_iter().find(|(.., r)| r.contains_pt(x, y)) {
@@ -540,6 +547,7 @@ impl App {
             PanelTab::Markups => self.paint_markups_tab(&c, self.scroll()),
             PanelTab::Find => self.paint_find_tab(&c, self.scroll()),
             PanelTab::Settings => self.paint_settings_tab(&c),
+            PanelTab::Project => self.paint_project_tab(&c, self.scroll()),
         }
         unsafe {
             ctx.PopAxisAlignedClip();

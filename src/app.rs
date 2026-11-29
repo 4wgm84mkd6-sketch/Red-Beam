@@ -27,6 +27,7 @@ mod markup_extras;
 mod markuplist;
 mod markups;
 mod panel;
+mod projects;
 mod session;
 mod smoke;
 mod tabs;
@@ -275,7 +276,7 @@ pub struct App {
     find: Option<find::FindState>,
     settings: Settings,
     /// Scroll offset per panel tab (Pages, Files, Markups, Find, Settings).
-    panel_scroll: [f32; 5],
+    panel_scroll: [f32; 6],
     /// Sharp renders of recently seen views (any sheet near the current one),
     /// least recently added first.
     details: Vec<Cached>,
@@ -392,6 +393,11 @@ pub struct App {
     /// Preset whose settings new measurements take.
     active_preset: Option<crate::settings::Preset>,
     pub pending_sheet_pick: Option<extras::SheetPick>,
+    /// Project file dialog wanted: Some(true) = open, Some(false) = new.
+    pub pending_project_dialog: Option<bool>,
+    project: Option<projects::OpenProject>,
+    issue_draft: Option<projects::IssueDraft>,
+    project_ch: projects::ProjectChannel,
     pub pending_sheet_save: Option<extras::SheetJob>,
     /// Save-a-copy request: Some((with takeoffs, flattened)).
     pub pending_pdf_save: Option<(bool, bool)>,
@@ -738,7 +744,7 @@ impl App {
             texts: HashMap::new(),
             text_failed: HashSet::new(),
             find: None,
-            panel_scroll: [0.0; 5],
+            panel_scroll: [0.0; 6],
             details: Vec::new(),
             detail_budget,
             posted: Vec::new(),
@@ -812,6 +818,10 @@ impl App {
             calib_vp: None,
             active_preset: None,
             pending_sheet_pick: None,
+            pending_project_dialog: None,
+            project: None,
+            issue_draft: None,
+            project_ch: projects::ProjectChannel::new(),
             pending_sheet_save: None,
             pending_pdf_save: None,
             pending_print: false,

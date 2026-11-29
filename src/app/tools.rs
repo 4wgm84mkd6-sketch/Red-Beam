@@ -165,6 +165,10 @@ pub enum MenuKind {
     MarkupList(super::markuplist::Chip),
     MarkupMore,
     Symbol,
+    /// Project tab: add an issue from files or a folder.
+    AddIssue,
+    /// Phase of the issue being added.
+    IssuePhase,
     /// Right-click on a measurement: maybe on one of its points
     /// (ring 0 = outline, ring k = cut-out k-1) or inside a cut-out.
     Context { id: u64, vertex: Option<(usize, usize)>, hole: Option<usize> },
@@ -204,6 +208,10 @@ pub enum PromptFor {
     Link { id: u64 },
     /// Password for a protected PDF (open it, or compare against it).
     Password { path: std::path::PathBuf, compare: bool },
+    /// Name of a new project in `folder`.
+    ProjectName { folder: std::path::PathBuf },
+    IssueName,
+    IssueDate,
 }
 
 pub struct Prompt {
@@ -764,6 +772,12 @@ impl App {
         if kind == MenuKind::Symbol {
             return self.symbol_items();
         }
+        if kind == MenuKind::AddIssue {
+            return self.add_issue_items();
+        }
+        if kind == MenuKind::IssuePhase {
+            return self.phase_items();
+        }
         if kind == MenuKind::MoreTools {
             return vec![
                 item(CMD_MORE, "Rectangle area: two corners\tR", self.tool == Tool::RectArea),
@@ -908,6 +922,8 @@ impl App {
             | MenuKind::MoreTools
             | MenuKind::MarkupList(_)
             | MenuKind::MarkupMore
+            | MenuKind::AddIssue
+            | MenuKind::IssuePhase
             | MenuKind::Symbol => {
                 Vec::new()
             }
@@ -1017,6 +1033,14 @@ impl App {
             self.invalidate();
             return;
         }
+        if kind == MenuKind::AddIssue {
+            self.add_issue_result(cmd);
+            return;
+        }
+        if kind == MenuKind::IssuePhase {
+            self.phase_result(cmd);
+            return;
+        }
         if kind == MenuKind::MoreTools {
             let (tool, hint) = match cmd {
                 CMD_MORE => (Tool::RectArea, "Rectangle area: click two opposite corners"),
@@ -1116,6 +1140,8 @@ impl App {
             | MenuKind::MoreTools
             | MenuKind::MarkupList(_)
             | MenuKind::MarkupMore
+            | MenuKind::AddIssue
+            | MenuKind::IssuePhase
             | MenuKind::Symbol => {}
         }
         self.invalidate();
@@ -2251,6 +2277,16 @@ impl App {
             }
             PromptFor::MarkupText { id } => self.set_markup_text(id, p.text.clone()),
             PromptFor::Reply { id } => self.add_reply(id, p.text.clone()),
+            PromptFor::ProjectName { ref folder } => self.create_project(folder.clone(), p.text.clone()),
+            PromptFor::IssueName => self.issue_named(p.text.clone()),
+            PromptFor::IssueDate => {
+                if !self.issue_dated(p.text.clone()) {
+                    self.prompt = Some(Prompt {
+                        hint: format!("Couldn\u{2019}t read \u{201C}{}\u{201D}. Try 2026-11-29 or 11/29/2026", p.text),
+                        ..p
+                    });
+                }
+            }
             PromptFor::RevisionNumber => {
                 if let Some(at) = self.stamp_at {
                     let n = p.text.trim().to_string();

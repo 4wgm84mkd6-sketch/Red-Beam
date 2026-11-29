@@ -117,7 +117,8 @@ def sheet(num, title, idx, rev):
     return c
 
 
-def build(rev):
+def build(rev, sheets=None, name=None):
+    sheets = sheets or SHEETS
     objs = []
 
     def add(body):
@@ -127,16 +128,16 @@ def build(rev):
 
     font1 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
     font2 = add(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>")
-    pages_id = len(objs) + 1 + 2 * len(SHEETS)  # placeholder index, fixed below
+    pages_id = len(objs) + 1 + 2 * len(sheets)  # placeholder index, fixed below
     page_ids = []
     content_ids = []
-    for i, (num, title) in enumerate(SHEETS):
+    for i, (num, title) in enumerate(sheets):
         data = zlib.compress(sheet(num, title, i, rev).encode("latin-1"))
         content_ids.append(add(b"<< /Length %d /Filter /FlateDecode >>\nstream\n" % len(data) + data + b"\nendstream"))
         page_ids.append(add(b""))  # filled later
     pages_id = add(b"")
     outline_root = add(b"")
-    item_ids = [add(b"") for _ in SHEETS]
+    item_ids = [add(b"") for _ in sheets]
     catalog = add(b"")
 
     for i, pid in enumerate(page_ids):
@@ -147,7 +148,7 @@ def build(rev):
     objs[pages_id - 1] = f"<< /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >>".encode()
     objs[outline_root - 1] = f"<< /Type /Outlines /First {item_ids[0]} 0 R /Last {item_ids[-1]} 0 R /Count {len(item_ids)} >>".encode()
     for i, iid in enumerate(item_ids):
-        num, title = SHEETS[i]
+        num, title = sheets[i]
         links = ""
         if i > 0:
             links += f" /Prev {item_ids[i - 1]} 0 R"
@@ -167,13 +168,15 @@ def build(rev):
     for o in offsets:
         out += f"{o:010d} 00000 n \n".encode()
     out += f"trailer\n<< /Size {len(objs) + 1} /Root {catalog} 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
-    name = "sample-set.pdf" if rev == 2 else "sample-set-rev1.pdf"
+    name = name or ("sample-set.pdf" if rev == 2 else "sample-set-rev1.pdf")
     open(__file__.rsplit("/", 1)[0] + "/" + name, "wb").write(out)
-    print(f"wrote {name}: {len(SHEETS)} sheets, {len(out)} bytes")
+    print(f"wrote {name}: {len(sheets)} sheets, {len(out)} bytes")
 
 
 for r in (2, 1):
     build(r)
+# A partial issue for the project register: one sheet renamed, one new.
+build(2, [("A-101", "FIRST FLOOR PLAN - REVISED"), ("A-102", "SECOND FLOOR PLAN")], "sample-bulletin.pdf")
 
 
 def build_marked_up():

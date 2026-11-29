@@ -1,0 +1,525 @@
+//! The Project tab (Stage 3): a project is a list of issues (DD set,
+//! 100% CD, Bulletin 4...), each with its date, phase and PDFs. Red-Beam
+//! reads every sheet's number and title, lines sheets up across issues
+//! by number, and shows each issue's sheet register: what was added,
+//! removed or renamed since the issue before. The project file sits in
+//! the project's folder; the drawings themselves are never changed.
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender};
+
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use super::tools::{item, sep, MenuItem, MenuKind, Prompt, PromptFor};
+use super::{App, ACCENT, BTN_BG, TEXT, TEXT_DIM, WM_APP_BG};
+use crate::project::{guess_phase, parse_date, today, Change, Phase, Project, SheetRef};
+use crate::settings::same_path;
+use crate::view::RectF;
+
+const CMD_ADD_FILES: usize = 100;
+const CMD_ADD_FOLDER: usize = 101;
+const CMD_PHASE: usize = 200;
+
+/// Sheets read from one issue's PDFs: (project file, issue, result).
+pub type ReadResult = (PathBuf, u64, Result<Vec<SheetRef>, String>);
+
+pub struct ProjectChannel {
+    pub tx: Sender<ReadResult>,
+    pub rx: Receiver<ReadResult>,
+}
+
+impl ProjectChannel {
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        ProjectChannel { tx, rx }
+    }
+}
+
+/// The open project.
+pub struct OpenProject {
+    pub path: PathBuf,
+    pub data: Project,
+    /// Issue whose register is shown.
+    pub expanded: Option<u64>,
+    /// Also list the sheets that didn't change.
+    pub show_same: bool,
+    /// Issues whose sheets are being read.
+    pub reading: Vec<u64>,
+}
+
+impl OpenProject {
+    pub fn folder(&self) -> PathBuf {
+        self.path.parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+}
+
+/// An issue being added: files first, then name, phase and date.
+#[derive(Clone, Debug, Default)]
+pub struct IssueDraft {
+    pub files: Vec<PathBuf>,
+    pub name: String,
+    pub phase: Phase,
+}
+
+/// Something clickable in the Project tab.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PRow {
+    NewProject,
+    OpenProject,
+    Reopen(PathBuf),
+    AddIssue,
+    CloseProject,
+    Issue(u64),
+    Reread(u64),
+    RemoveIssue(u64),
+    Summary(String),
+    Sheet(Change),
+    ToggleSame(usize),
+}
+
+impl App {
+    // ------------------------------------------------------------ layout
+
+    /// Rows of the Project tab and the content height.
+    pub(super) fn project_rows(&self, c: &RectF, scroll: f32) -> (Vec<(PRow, RectF)>, f32) {
+        let s = self.s();
+        let mut rows = Vec::new();
+        let mut y = c.t + 8.0 * s - scroll;
+        let btn = |y: f32| RectF::new(c.l + 10.0 * s, y, c.r - 10.0 * s, y + 32.0 * s);
+        let Some(p) = &self.project else {
+            rows.push((PRow::NewProject, btn(y)));
+            y += 40.0 * s;
+            rows.push((PRow::OpenProject, btn(y)));
+            y += 40.0 * s;
+            if let Some(last) = self.settings.last_project.clone().filter(|l| l.exists()) {
+                rows.push((PRow::Reopen(last), btn(y)));
+                y += 40.0 * s;
+            }
+            return (rows, y + scroll - c.t + 140.0 * s);
+        };
+        // Project name line, then the buttons.
+        y += 30.0 * s;
+        let half = (c.w() - 26.0 * s) / 2.0;
+        rows.push((PRow::AddIssue, RectF::new(c.l + 10.0 * s, y, c.l + 10.0 * s + half, y + 32.0 * s)));
+        rows.push((PRow::CloseProject, RectF::new(c.r - 10.0 * s - half, y, c.r - 10.0 * s, y + 32.0 * s)));
+        y += 46.0 * s;
+        for iss in p.data.issues.iter().rev() {
+            rows.push((PRow::Issue(iss.id), RectF::new(c.l + 6.0 * s, y, c.r - 6.0 * s, y + 44.0 * s)));
+            y += 48.0 * s;
+            if p.expanded != Some(iss.id) {
+                continue;
+            }
+            let bw = 92.0 * s;
+            rows.push((PRow::Reread(iss.id), RectF::new(c.l + 24.0 * s, y, c.l + 24.0 * s + bw, y + 24.0 * s)));
+            rows.push((PRow::RemoveIssue(iss.id), RectF::new(c.l + 30.0 * s + bw, y, c.l + 30.0 * s + 2.0 * bw, y + 24.0 * s)));
+            y += 30.0 * s;
+            if p.reading.contains(&iss.id) {
+                continue;
+            }
+            let reg = p.data.register(iss.id);
+            let count = |f: fn(&Change) -> bool| reg.iter().filter(|c| f(c)).count();
+            let (a, r, n, same) = (
+                count(|c| matches!(c, Change::Added(_))),
+                count(|c| matches!(c, Change::Removed(_))),
+                count(|c| matches!(c, Change::Renamed { .. })),
+                count(|c| matches!(c, Change::Same(_))),
+            );
+            let first = p.data.previous(iss.id).is_none();
+            let summary = if reg.is_empty() {
+                "No sheets were found in this issue's PDFs.".to_string()
+            } else if first {
+                format!("{} sheets (the first issue)", reg.len())
+            } else {
+                format!("+{a} added   ~{n} renamed   \u{2212}{r} removed   {same} unchanged")
+            };
+            rows.push((PRow::Summary(summary), RectF::new(c.l + 24.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
+            y += 26.0 * s;
+            for ch in reg.iter().filter(|c| first || p.show_same || !matches!(c, Change::Same(_))) {
+                rows.push((PRow::Sheet(ch.clone()), RectF::new(c.l + 20.0 * s, y, c.r - 8.0 * s, y + 24.0 * s)));
+                y += 26.0 * s;
+            }
+            if !first && same > 0 {
+                rows.push((PRow::ToggleSame(same), RectF::new(c.l + 24.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
+                y += 28.0 * s;
+            }
+            y += 6.0 * s;
+        }
+        (rows, y + scroll - c.t + 40.0 * s)
+    }
+
+    // ---------------------------------------------------------- painting
+
+    pub(super) fn paint_project_tab(&self, c: &RectF, scroll: f32) {
+        let s = self.s();
+        let (mx, my) = (self.mouse.0 as f32, self.mouse.1 as f32);
+        let hover = |r: &RectF| self.over_panel(mx, my) && r.contains_pt(mx, my);
+        let (rows, _) = self.project_rows(c, scroll);
+        if let Some(p) = &self.project {
+            let t = c.t + 8.0 * s - scroll;
+            let n = p.data.issues.len();
+            self.text(&p.data.name, &self.fonts.ui, &RectF::new(c.l + 12.0 * s, t, c.r - 90.0 * s, t + 24.0 * s), TEXT);
+            self.text(&format!("{n} issue{}", if n == 1 { "" } else { "s" }), &self.fonts.ui_right, &RectF::new(c.r - 100.0 * s, t, c.r - 12.0 * s, t + 24.0 * s), TEXT_DIM);
+        }
+        for (row, r) in &rows {
+            if r.b < c.t || r.t > c.b {
+                continue;
+            }
+            let button = |label: &str| {
+                self.fill(r, if hover(r) { ACCENT } else { BTN_BG }, 1.0);
+                self.text(label, &self.fonts.ui_center, r, TEXT);
+            };
+            match row {
+                PRow::NewProject => button("New project\u{2026}"),
+                PRow::OpenProject => button("Open project\u{2026}"),
+                PRow::Reopen(path) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().trim_end_matches(&format!(".{}", Project::EXT)).to_string()).unwrap_or_default();
+                    button(&format!("Reopen \u{201C}{name}\u{201D}"))
+                }
+                PRow::AddIssue => button("Add issue\u{2026}"),
+                PRow::CloseProject => button("Close project"),
+                PRow::Reread(_) => {
+                    self.fill(r, if hover(r) { ACCENT } else { BTN_BG }, 1.0);
+                    self.text("Read again", &self.fonts.ui_center, r, TEXT);
+                }
+                PRow::RemoveIssue(_) => {
+                    self.fill(r, if hover(r) { 0x8a2a2a } else { BTN_BG }, 1.0);
+                    self.text("Remove", &self.fonts.ui_center, r, TEXT);
+                }
+                PRow::Issue(id) => {
+                    let Some(p) = &self.project else { continue };
+                    let Some(iss) = p.data.issue(*id) else { continue };
+                    let open = p.expanded == Some(*id);
+                    if open || hover(r) {
+                        self.fill(r, if open { 0x3d2a2a } else { 0x33373d }, 1.0);
+                    }
+                    if open {
+                        self.fill(&RectF::new(r.l, r.t, r.l + 3.0 * s, r.b), ACCENT, 1.0);
+                    }
+                    let arrow = if open { "\u{25BE}" } else { "\u{25B8}" };
+                    self.text(&format!("{arrow}  {}", iss.name), &self.fonts.ui, &RectF::new(r.l + 10.0 * s, r.t + 3.0 * s, r.r - 8.0 * s, r.t + 23.0 * s), TEXT);
+                    let sheets = if p.reading.contains(id) {
+                        "reading sheets\u{2026}".to_string()
+                    } else {
+                        format!("{} sheets", iss.sheets.len())
+                    };
+                    let sub = format!("{}  \u{00B7}  {}  \u{00B7}  {sheets}", iss.phase.short(), iss.date);
+                    self.text(&sub, &self.fonts.small, &RectF::new(r.l + 26.0 * s, r.t + 23.0 * s, r.r - 8.0 * s, r.b - 2.0 * s), TEXT_DIM);
+                }
+                PRow::Summary(t) => self.text(t, &self.fonts.small, r, TEXT_DIM),
+                PRow::Sheet(ch) => {
+                    if hover(r) {
+                        self.fill(r, 0x33373d, 1.0);
+                    }
+                    let (mark, color, label) = match ch {
+                        Change::Added(sh) => ("+", 0x5cc46a, sh.label()),
+                        Change::Removed(sh) => ("\u{2212}", 0xe06666, sh.label()),
+                        Change::Renamed { old, new } => ("~", 0xe0b050, format!("{}   (was {})", new.label(), old.title.clone().unwrap_or_default())),
+                        Change::Same(sh) => ("=", TEXT_DIM, sh.label()),
+                    };
+                    self.text(mark, &self.fonts.ui_center, &RectF::new(r.l, r.t, r.l + 18.0 * s, r.b), color);
+                    self.text(&label, &self.fonts.small, &RectF::new(r.l + 22.0 * s, r.t + 4.0 * s, r.r - 4.0 * s, r.b), if matches!(ch, Change::Removed(_)) { TEXT_DIM } else { TEXT });
+                }
+                PRow::ToggleSame(n) => {
+                    let show = self.project.as_ref().is_some_and(|p| p.show_same);
+                    let t = if show { "Hide unchanged sheets".to_string() } else { format!("Show {n} unchanged sheets") };
+                    self.text(&t, &self.fonts.small, r, if hover(r) { TEXT } else { ACCENT });
+                }
+            }
+        }
+        if self.project.as_ref().is_some_and(|p| p.data.issues.is_empty()) {
+            let y = rows.last().map(|(_, r)| r.b).unwrap_or(c.t) + 14.0 * s;
+            self.text(
+                "Add each issue as it arrives (DD set, 100% CD, Bulletin 4\u{2026}) with its date and phase. Red-Beam reads every sheet's number and title and shows what changed from issue to issue.",
+                &self.fonts.perf,
+                &RectF::new(c.l + 12.0 * s, y, c.r - 10.0 * s, y + 90.0 * s),
+                TEXT_DIM,
+            );
+        } else if self.project.is_none() {
+            let y = rows.last().map(|(_, r)| r.b).unwrap_or(c.t) + 14.0 * s;
+            self.text(
+                "A project keeps every issue of a job's drawings (DD set, CD set, bulletins, ASIs) and the sheet register between them. Its file is saved in the project's folder; your PDFs are never changed.",
+                &self.fonts.perf,
+                &RectF::new(c.l + 12.0 * s, y, c.r - 10.0 * s, y + 90.0 * s),
+                TEXT_DIM,
+            );
+        }
+    }
+
+    // ------------------------------------------------------------ clicks
+
+    pub(super) fn project_tab_click(&mut self, c: &RectF, scroll: f32, x: f32, y: f32) {
+        let Some((row, _)) = self.project_rows(c, scroll).0.into_iter().find(|(_, r)| r.contains_pt(x, y)) else { return };
+        match row {
+            PRow::NewProject => self.pending_project_dialog = Some(false),
+            PRow::OpenProject => self.pending_project_dialog = Some(true),
+            PRow::Reopen(path) => self.open_project(path),
+            PRow::AddIssue => self.pending_menu = Some(MenuKind::AddIssue),
+            PRow::CloseProject => {
+                self.project = None;
+                self.settings.last_project = None;
+                self.settings.save();
+            }
+            PRow::Issue(id) => {
+                if let Some(p) = self.project.as_mut() {
+                    p.expanded = if p.expanded == Some(id) { None } else { Some(id) };
+                }
+            }
+            PRow::Reread(id) => self.read_issue_sheets(id),
+            PRow::RemoveIssue(id) => {
+                if let Some(p) = self.project.as_mut() {
+                    p.data.issues.retain(|i| i.id != id);
+                    p.expanded = None;
+                }
+                self.save_project();
+                self.status = Some("Issue removed from the project (its PDFs are untouched).".into());
+            }
+            PRow::Summary(_) => {}
+            PRow::ToggleSame(_) => {
+                if let Some(p) = self.project.as_mut() {
+                    p.show_same = !p.show_same;
+                }
+            }
+            PRow::Sheet(ch) => {
+                let sh = match &ch {
+                    Change::Renamed { new, .. } => new.clone(),
+                    other => other.sheet().clone(),
+                };
+                self.open_project_sheet(&sh);
+            }
+        }
+        self.invalidate();
+    }
+
+    /// Open the PDF a sheet lives in, at that sheet.
+    fn open_project_sheet(&mut self, sh: &SheetRef) {
+        let Some(folder) = self.project.as_ref().map(|p| p.folder()) else { return };
+        let path = folder.join(&sh.file);
+        if !path.exists() {
+            self.pending_error = Some(format!("This sheet's PDF isn't there any more:\n{}", path.display()));
+            return;
+        }
+        if self.doc.as_ref().is_some_and(|d| same_path(&d.path, &path)) {
+            self.go_to_page(sh.page as i64);
+        } else {
+            self.open_at(path, sh.page);
+        }
+    }
+
+    // ------------------------------------------------- project open/save
+
+    /// "New project" picked a folder: ask for its name.
+    pub fn new_project_in(&mut self, folder: PathBuf) {
+        let name = folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.prompt = Some(Prompt {
+            title: "Project name".into(),
+            hint: format!("Saved as \u{201C}<name>.{}\u{201D} in {}", Project::EXT, folder.display()),
+            text: name,
+            purpose: PromptFor::ProjectName { folder },
+        });
+        self.invalidate();
+    }
+
+    pub(super) fn create_project(&mut self, folder: PathBuf, name: String) {
+        let name = name.trim().to_string();
+        let clean: String = name.chars().map(|c| if r#"\/:*?"<>|"#.contains(c) { '-' } else { c }).collect();
+        if clean.is_empty() {
+            return;
+        }
+        let path = folder.join(format!("{clean}.{}", Project::EXT));
+        if path.exists() {
+            self.open_project(path);
+            self.status = Some("A project with that name was already there; opened it.".into());
+            return;
+        }
+        let data = Project::new(&name);
+        if let Err(e) = data.save(&path) {
+            self.pending_error = Some(format!("Could not create the project:\n{e}"));
+            return;
+        }
+        self.set_project(path, data);
+    }
+
+    pub fn open_project(&mut self, path: PathBuf) {
+        match Project::load(&path) {
+            Ok(data) => {
+                self.set_project(path, data);
+                // Issues whose sheets were never read (closed mid-read).
+                let unread: Vec<u64> = self.project.as_ref().map(|p| p.data.issues.iter().filter(|i| i.sheets.is_empty()).map(|i| i.id).collect()).unwrap_or_default();
+                for id in unread {
+                    self.read_issue_sheets(id);
+                }
+            }
+            Err(e) => self.pending_error = Some(format!("Could not open the project:\n{e}")),
+        }
+    }
+
+    fn set_project(&mut self, path: PathBuf, data: Project) {
+        let expanded = data.issues.last().map(|i| i.id);
+        self.project = Some(OpenProject { path: path.clone(), data, expanded, show_same: false, reading: Vec::new() });
+        self.settings.last_project = Some(path);
+        self.settings.panel_open = true;
+        self.settings.panel_tab = crate::settings::PanelTab::Project;
+        self.settings.save();
+        if self.fit != super::FitMode::None {
+            self.apply_fit(self.fit);
+        }
+        self.invalidate();
+    }
+
+    pub(super) fn save_project(&mut self) {
+        let Some(p) = &self.project else { return };
+        if let Err(e) = p.data.save(&p.path) {
+            self.pending_error = Some(format!("Could not save the project:\n{e}"));
+        }
+    }
+
+    // ------------------------------------------------------- add an issue
+
+    pub(super) fn add_issue_items(&self) -> Vec<MenuItem> {
+        vec![item(CMD_ADD_FILES, "Choose the issue's PDFs\u{2026}", false), item(CMD_ADD_FOLDER, "Choose a folder of PDFs\u{2026}", false)]
+    }
+
+    pub(super) fn add_issue_result(&mut self, cmd: usize) {
+        self.pending_sheet_pick = Some(match cmd {
+            CMD_ADD_FILES => super::SheetPick::IssueFiles,
+            CMD_ADD_FOLDER => super::SheetPick::IssueFolder,
+            _ => return,
+        });
+    }
+
+    /// The issue's PDFs were chosen: ask for its name.
+    pub(super) fn issue_files_picked(&mut self, files: Vec<PathBuf>, folder: Option<PathBuf>) {
+        if self.project.is_none() {
+            return;
+        }
+        let name = folder
+            .as_deref()
+            .or(files.first().map(PathBuf::as_path))
+            .and_then(|p| p.file_stem())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let n = files.len();
+        self.issue_draft = Some(IssueDraft { files, name: name.clone(), phase: Phase::default() });
+        self.prompt = Some(Prompt {
+            title: "Issue name".into(),
+            hint: format!("{n} PDF{} \u{2014} e.g. \u{201C}DD Set\u{201D}, \u{201C}100% CD\u{201D}, \u{201C}Bulletin 4\u{201D}", if n == 1 { "" } else { "s" }),
+            text: name,
+            purpose: PromptFor::IssueName,
+        });
+        self.invalidate();
+    }
+
+    pub(super) fn issue_named(&mut self, name: String) {
+        let Some(d) = self.issue_draft.as_mut() else { return };
+        let name = name.trim();
+        if !name.is_empty() {
+            d.name = name.to_string();
+        }
+        d.phase = guess_phase(&d.name);
+        self.pending_menu = Some(MenuKind::IssuePhase);
+    }
+
+    pub(super) fn phase_items(&self) -> Vec<MenuItem> {
+        let cur = self.issue_draft.as_ref().map(|d| d.phase).unwrap_or_default();
+        let mut v: Vec<MenuItem> = Phase::ALL.iter().enumerate().map(|(i, p)| item(CMD_PHASE + i, p.name(), *p == cur)).collect();
+        v.insert(6, sep());
+        v
+    }
+
+    pub(super) fn phase_result(&mut self, cmd: usize) {
+        let Some(phase) = cmd.checked_sub(CMD_PHASE).and_then(|i| Phase::ALL.get(i)).copied() else {
+            self.issue_draft = None;
+            return;
+        };
+        if let Some(d) = self.issue_draft.as_mut() {
+            d.phase = phase;
+        }
+        self.prompt = Some(Prompt {
+            title: "Issue date".into(),
+            hint: "The date on the set (YYYY-MM-DD or MM/DD/YYYY)".into(),
+            text: today(),
+            purpose: PromptFor::IssueDate,
+        });
+        self.invalidate();
+    }
+
+    /// Returns false (and re-asks) if the date can't be read.
+    pub(super) fn issue_dated(&mut self, text: String) -> bool {
+        let Some(date) = parse_date(&text) else { return false };
+        let Some(d) = self.issue_draft.take() else { return true };
+        self.add_issue_now(d.name, date, d.phase, d.files);
+        true
+    }
+
+    /// Add an issue and start reading its sheets.
+    pub(super) fn add_issue_now(&mut self, name: String, date: String, phase: Phase, files: Vec<PathBuf>) -> Option<u64> {
+        let p = self.project.as_mut()?;
+        let folder = p.folder();
+        let id = p.data.add_issue(&folder, &name, &date, phase, files);
+        p.expanded = Some(id);
+        self.save_project();
+        self.read_issue_sheets(id);
+        Some(id)
+    }
+
+    /// Read the sheet numbers and titles of an issue's PDFs, in the background.
+    pub(super) fn read_issue_sheets(&mut self, id: u64) {
+        let Some(p) = self.project.as_mut() else { return };
+        let Some(iss) = p.data.issue(id) else { return };
+        if p.reading.contains(&id) {
+            return;
+        }
+        if !crate::pdfium::available() {
+            self.pending_error = Some("Reading sheet names needs the PDFium engine.".into());
+            return;
+        }
+        let folder = p.folder();
+        let files = iss.files.clone();
+        p.reading.push(id);
+        let (tx, proj, hwnd) = (self.project_ch.tx.clone(), p.path.clone(), self.hwnd.0 as isize);
+        std::thread::spawn(move || {
+            let r = read_sheets(&folder, &files);
+            let _ = tx.send((proj, id, r));
+            unsafe {
+                let _ = PostMessageW(Some(windows::Win32::Foundation::HWND(hwnd as *mut _)), WM_APP_BG, WPARAM(0), LPARAM(0));
+            }
+        });
+        self.invalidate();
+    }
+
+    /// Sheets read in the background arrived.
+    pub(super) fn on_project_msgs(&mut self) {
+        while let Ok((proj, id, result)) = self.project_ch.rx.try_recv() {
+            let Some(p) = self.project.as_mut().filter(|p| same_path(&p.path, &proj)) else { continue };
+            p.reading.retain(|x| *x != id);
+            match result {
+                Ok(sheets) => {
+                    let n = sheets.len();
+                    if let Some(iss) = p.data.issues.iter_mut().find(|i| i.id == id) {
+                        iss.sheets = sheets;
+                        self.status = Some(format!("{}: {n} sheets read", iss.name));
+                    }
+                    self.save_project();
+                }
+                Err(e) => self.pending_error = Some(format!("Could not read the issue's sheets:\n{e}")),
+            }
+            self.invalidate();
+        }
+    }
+
+    pub(super) fn project_busy(&self) -> bool {
+        self.project.as_ref().is_some_and(|p| !p.reading.is_empty())
+    }
+}
+
+/// Number and title of every page of the issue's files. Files are stored
+/// relative to the project folder (or absolute when outside it).
+fn read_sheets(folder: &Path, files: &[PathBuf]) -> Result<Vec<SheetRef>, String> {
+    let mut out = Vec::new();
+    for f in files {
+        let names = crate::pdfium::sheet_names(&folder.join(f)).map_err(|e| format!("{}: {e}", f.display()))?;
+        out.extend(names.into_iter().enumerate().map(|(i, n)| SheetRef { file: f.clone(), page: i as u32, number: n.number, title: n.title }));
+    }
+    Ok(out)
+}

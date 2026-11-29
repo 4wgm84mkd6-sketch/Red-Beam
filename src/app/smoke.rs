@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 27] = [
+const STEPS: [&str; 28] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -46,6 +46,7 @@ const STEPS: [&str; 27] = [
     "25-markups-list",
     "26-markup-extras",
     "27-snapshot-presets",
+    "28-project-register",
 ];
 
 pub struct Smoke {
@@ -120,6 +121,7 @@ impl App {
         self.pending_export = None;
         self.pending_pdf_save = None;
         self.pending_sheet_pick = None;
+        self.pending_project_dialog = None;
         self.pending_sheet_save = None;
         self.pending_print = false;
         if let Some(sm) = self.smoke.as_mut() {
@@ -137,7 +139,8 @@ impl App {
             || self.anim.is_some()
             || self.import_pending > 0
             || self.auto_busy > 0
-            || self.pending_auto.is_some();
+            || self.pending_auto.is_some()
+            || self.project_busy();
         let Some(sm) = self.smoke.as_mut() else { return };
         if sm.started.elapsed() > Duration::from_secs(240) {
             sm.note(format!("FAIL: timed out at step {}", STEPS.get(sm.step).unwrap_or(&"end")));
@@ -187,6 +190,10 @@ impl App {
         if !sm.want_shot {
             return;
         }
+        if STEPS[sm.step] == "28-project-register" {
+            self.smoke_project_report();
+        }
+        let Some(sm) = self.smoke.as_ref() else { return };
         let path = sm.out.join(format!("{}.png", STEPS[sm.step]));
         let result = self.gfx.capture().map(|(w, h, rgba)| {
             let png = crate::png::encode_rgba(w, h, &rgba);
@@ -628,7 +635,68 @@ impl App {
                     }
                 }
             }
+            "28-project-register" => {
+                // A project with three issues: the DD set (sample-set-rev1),
+                // Bulletin 1 (one sheet renamed, one new) and the CD set.
+                let Some((pdf, out)) = self.smoke.as_ref().map(|s| (s.pdf.clone(), s.out.clone())) else { return };
+                let folder = out.join("project");
+                let _ = std::fs::remove_dir_all(&folder);
+                let _ = std::fs::create_dir_all(&folder);
+                self.create_project(folder.clone(), "Sample Project".into());
+                let issues = [
+                    ("DD Set", "2026-06-01", "sample-set-rev1.pdf"),
+                    ("Bulletin 1", "2026-07-15", "sample-bulletin.pdf"),
+                    ("100% CD", "2026-09-01", "sample-set.pdf"),
+                ];
+                for (name, date, file) in issues {
+                    let f = pdf.with_file_name(file);
+                    if !f.exists() {
+                        if let Some(sm) = self.smoke.as_mut() {
+                            sm.note(format!("ERROR: {} is missing", f.display()));
+                        }
+                        continue;
+                    }
+                    self.add_issue_now(name.into(), date.into(), crate::project::guess_phase(name), vec![f]);
+                }
+                // Show the bulletin's register (the CD set's is logged below).
+                let bulletin = self.project.as_ref().and_then(|p| p.data.issues.get(1)).map(|i| i.id);
+                if let Some(p) = self.project.as_mut() {
+                    p.expanded = bulletin;
+                }
+            }
             _ => {}
+        }
+    }
+
+    /// Log the project's sheet registers once its sheets are read.
+    fn smoke_project_report(&mut self) {
+        let Some(p) = &self.project else { return };
+        let mut notes = Vec::new();
+        for iss in &p.data.issues {
+            let reg = p.data.register(iss.id);
+            let list: Vec<String> = reg
+                .iter()
+                .filter(|c| !matches!(c, crate::project::Change::Same(_)))
+                .map(|c| match c {
+                    crate::project::Change::Added(s) => format!("+{}", s.label()),
+                    crate::project::Change::Removed(s) => format!("-{}", s.label()),
+                    crate::project::Change::Renamed { old, new } => format!("~{} (was {})", new.label(), old.title.clone().unwrap_or_default()),
+                    crate::project::Change::Same(_) => String::new(),
+                })
+                .collect();
+            notes.push(format!("issue {} [{} {}]: {} sheets; {}", iss.name, iss.phase.name(), iss.date, iss.sheets.len(), list.join(", ")));
+        }
+        let cd = p.data.issues.last().map(|i| p.data.register(i.id)).unwrap_or_default();
+        let ok = p.data.issues.len() == 3
+            && cd.iter().any(|c| matches!(c, crate::project::Change::Removed(s) if s.number.as_deref() == Some("A-102")))
+            && cd.iter().any(|c| matches!(c, crate::project::Change::Renamed { new, .. } if new.number.as_deref() == Some("A-101")));
+        if !ok {
+            notes.push("ERROR: the project register is not as expected".into());
+        }
+        if let Some(sm) = self.smoke.as_mut() {
+            for n in notes {
+                sm.note(n);
+            }
         }
     }
 

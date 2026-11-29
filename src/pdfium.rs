@@ -819,6 +819,27 @@ pub fn read_annots(path: &Path) -> Result<Vec<crate::import::RawAnnot>, String> 
     Ok(out)
 }
 
+/// Number and title of every sheet in a PDF: from its bookmarks / page
+/// labels, else the largest sheet number in the title block.
+pub fn sheet_names(path: &Path) -> Result<Vec<crate::sheets::SheetName>, String> {
+    let (mut doc, sizes) = Document::open(path)?;
+    let labels = doc.labels(sizes.len());
+    let cancel = AtomicBool::new(false);
+    Ok(sizes
+        .iter()
+        .enumerate()
+        .map(|(i, sz)| {
+            let mut n = labels.get(i).map(|l| crate::sheets::parse_label(l)).unwrap_or_default();
+            if n.number.is_none() {
+                if let Ok(Some(words)) = doc.words(i as u32, *sz, &cancel) {
+                    n.number = crate::sheets::guess_number(&words, *sz);
+                }
+            }
+            n
+        })
+        .collect())
+}
+
 /// A simple tabular report as a new PDF (landscape Letter): a title,
 /// then `rows` (the first is the header) in columns `widths` points wide.
 /// Long cells are cut to fit.

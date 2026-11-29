@@ -90,6 +90,7 @@ pub enum PanelTab {
     Files,
     Markups,
     Find,
+    Project,
     Settings,
 }
 
@@ -142,6 +143,8 @@ pub struct Settings {
     pub crash_seen: u64,
     /// Asked once whether to install Red-Beam on this PC.
     pub install_asked: bool,
+    /// The project open last (offered again in the Project tab).
+    pub last_project: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -172,6 +175,7 @@ impl Default for Settings {
             clean_exit: true,
             crash_seen: 0,
             install_asked: false,
+            last_project: None,
         }
     }
 }

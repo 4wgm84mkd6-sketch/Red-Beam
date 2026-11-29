@@ -30,6 +30,10 @@ const CMD_SHEETS_CCW: usize = 33_005;
 pub enum SheetPick {
     Combine,
     Folder,
+    /// PDFs of a new project issue.
+    IssueFiles,
+    /// A folder of PDFs as a new project issue.
+    IssueFolder,
 }
 
 /// A new PDF to build, waiting for a save location.
@@ -410,6 +414,10 @@ impl App {
         files.sort_by_key(|f| sheets::natural_key(&f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         if files.is_empty() {
             self.pending_info = Some("No PDF files were found there.".into());
+            return;
+        }
+        if matches!(pick, SheetPick::IssueFiles | SheetPick::IssueFolder) {
+            self.issue_files_picked(files, folder);
             return;
         }
         let (name, dir) = match (pick, &folder) {

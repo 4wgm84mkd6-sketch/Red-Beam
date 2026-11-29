@@ -67,12 +67,14 @@ When you flip between sheets of the same size, Red-Beam keeps your zoom and posi
 
 ### Side panel
 
-Press **Ctrl+B** or click **☰** in the status bar to open the panel on the left. It has three tabs:
+Press **Ctrl+B** or click **☰** in the status bar to open the panel on the left. It has these tabs:
 
 * **Pages:** a scrolling strip of thumbnails. Click one to jump to that sheet. The current sheet is highlighted, and sheets with takeoffs show how many. Thumbnails render in the background, and sheets already cached show instantly.
   * **Discipline jump bar** at the top: one chip per discipline found in the sheet numbers (**G**, **A**, **S**, **M**, **E**, **P**…) with its sheet count. Click a chip to jump to that discipline's first sheet. **Ctrl+Shift+PgDn / PgUp** steps to the next or previous discipline.
   * **List / Thumbs:** the **List** chip switches to a compact list with one row per sheet and a discipline badge, so a 140-sheet set fits in a few screens.
 * **Files:** **Pinned** files, then **Recent** files, each with its folder. Click ☆ to pin a file. Clicking a file opens it on the sheet you were last viewing. Files that have moved or been deleted are greyed out.
+* **Markups**, **Find:** see Markups and Sheet names below.
+* **Project:** the job's issues and sheet register (see Projects below).
 * **Settings:** click a setting to change it:
   * mouse wheel zooms (default) or scrolls (Ctrl+wheel then zooms)
   * interface size (90–130%)
@@ -248,6 +250,22 @@ Each one writes a **new** PDF and opens it in a new tab. Source files are never 
 
 The two sheets are rendered separately, tinted on the GPU and blended with a darken (per-channel minimum) blend, so overlays stay smooth at any zoom.
 
+### Projects: issues and the sheet register
+
+A project keeps every issue of a job's drawings in one place: the DD set, the 100% CD set, each bulletin, ASI and addendum.
+
+1. In the **Project** tab, click **New project…** and choose the job's folder. Give it a name. The project is saved there as `<name>.redbeam-project.json` (a small text file). **Open project…** opens one, and the tab offers to reopen the last project.
+2. When an issue arrives, click **Add issue…** and choose its PDFs (or a folder of PDFs). Then type its name ("Bulletin 4"), pick its phase (Concept, SD, DD, CD, Permit, Bid, Bulletin, ASI, Addendum, RFI response, Other; Red-Beam guesses it from the name) and enter the date on the set.
+3. Red-Beam reads every sheet's number and title in the background. It uses the bookmarks or page labels, or the title block when there are none, and lines sheets up across issues by sheet number.
+4. Click an issue to see its **sheet register** compared with the issue before:
+   * **+** added
+   * **~** renamed (same number, new title)
+   * **−** removed
+   * a count of unchanged sheets (click to list them)
+   A full set replaces the one before it. A partial issue (bulletin, ASI, addendum, RFI) only replaces the sheets it contains, so sheets it leaves out aren't reported as removed. Click any sheet to open its PDF at that sheet.
+
+Files inside the project folder are stored relative to it, so the whole folder can be moved or shared. The PDFs themselves are never changed.
+
 ### Awkward PDFs
 
 * **Password-protected PDFs:** Red-Beam asks for the password and opens the file. The password is kept for this session only and is used when comparing, saving copies or printing that file. A wrong password asks again.
@@ -327,6 +345,8 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/app/extras.rs` | Detail viewport scales, tool presets, sheet tools (combine, folder as set, extract, rotate) |
 | `src/app/format.rs` | Format bar for selected markups, multi-selection, text shortcuts |
 | `src/app/session.rs` | Open tabs remembered for reopening after a crash or update; startup recovery prompt |
+| `src/project.rs` | Projects: issues, phases, sheet matching across issues, sheet register (unit-tested) |
+| `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |
 | `src/app/smoke.rs` | CI smoke test: steps through the screens and saves screenshots |
 | `src/crash.rs` | Panic and native crash reports (crash.log, crash.dmp) |
 | `src/png.rs` | Minimal PNG writer for smoke-test screenshots (unit-tested) |
