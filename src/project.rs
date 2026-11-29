@@ -327,7 +327,14 @@ pub struct Project {
     pub issues: Vec<Issue>,
     #[serde(default)]
     pub next_id: u64,
+    /// Version of the sheet-number reading the issues were read with;
+    /// older projects are read again when opened.
+    #[serde(default)]
+    pub reader: u32,
 }
+
+/// Bump when sheet numbers are read better, so projects re-read.
+pub const READER: u32 = 2;
 
 /// What happened to a sheet in an issue, compared with the issue before.
 #[derive(Clone, Debug, PartialEq)]
@@ -352,7 +359,7 @@ impl Project {
     pub const EXT: &'static str = "redbeam-project.json";
 
     pub fn new(name: &str) -> Project {
-        Project { name: name.to_string(), issues: Vec::new(), next_id: 0 }
+        Project { name: name.to_string(), issues: Vec::new(), next_id: 0, reader: READER }
     }
 
     pub fn load(path: &Path) -> Result<Project, String> {

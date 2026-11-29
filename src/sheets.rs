@@ -56,7 +56,29 @@ pub fn is_sheet_number(s: &str) -> bool {
         }
         tail = &t[d..];
     }
+    // Series-sheet numbering: A1-25, S0-02, M1-01.
+    if let Some(t) = tail.strip_prefix('-') {
+        let d = t.bytes().take_while(|c| c.is_ascii_digit()).count();
+        if !(1..=3).contains(&d) {
+            return false;
+        }
+        tail = &t[d..];
+    }
     tail.is_empty() || (tail.len() == 1 && tail.as_bytes()[0].is_ascii_uppercase())
+}
+
+/// How clearly a word looks like a sheet number rather than a prefix such
+/// as a paper size (E1) or project number (B3181.00): a dash is the
+/// strongest sign, a dot next.
+fn number_strength(s: &str) -> u8 {
+    let core = s.trim_start_matches(|c: char| c.is_ascii_uppercase());
+    if core.contains('-') || s.chars().nth(1) == Some('-') || s.chars().nth(2) == Some('-') {
+        2
+    } else if core.contains('.') {
+        1
+    } else {
+        0
+    }
 }
 
 /// Canonical form for matching: "A-101", "A101", "a 101" -> "A101".
@@ -70,7 +92,26 @@ pub fn parse_label(label: &str) -> SheetName {
     if label.is_empty() {
         return SheetName::default();
     }
-    // First token (up to a space or " - ").
+    // Exporters often put a prefix before the number: the paper size, the
+    // project number ("E1 A1-25 - SEATING DIAGRAM", "B3181.00 S0-02 -
+    // REINFORCING DETAILS"). With several words before " - ", the one next
+    // to the title is the sheet number.
+    let dash = [" - ", " \u{2013} ", " \u{2014} "].iter().filter_map(|d| label.find(d).map(|i| (i, d.len()))).min();
+    if let Some((i, dl)) = dash {
+        let head: Vec<&str> = label[..i].split_whitespace().collect();
+        if head.len() >= 2 && head.len() <= 3 && is_sheet_number(head[head.len() - 1]) {
+            let title = label[i + dl..].trim();
+            return SheetName { number: Some(head[head.len() - 1].to_string()), title: (!title.is_empty()).then(|| title_case(title)) };
+        }
+    }
+    // First token (up to a space or " - "), unless the next word is a
+    // clearer sheet number ("E1 A1-25 SEATING DIAGRAM").
+    let mut words = label.splitn(3, char::is_whitespace);
+    let (w1, w2) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
+    if is_sheet_number(w1) && is_sheet_number(w2) && number_strength(w2) > number_strength(w1) {
+        let title = label[label.find(w2).unwrap_or(0) + w2.len()..].trim().trim_start_matches(['-', '\u{2013}', '\u{2014}', ':', '|']).trim();
+        return SheetName { number: Some(w2.to_string()), title: (!title.is_empty()).then(|| title_case(title)) };
+    }
     let (first, rest) = match label.find(char::is_whitespace) {
         Some(i) => (&label[..i], label[i..].trim()),
         None => (label, ""),
@@ -290,7 +331,7 @@ mod tests {
 
     #[test]
     fn sheet_numbers() {
-        for ok in ["A101", "A-101", "S2.01", "M-201A", "E0.1", "FP-1", "G001", "A1.1", "(A-501)"] {
+        for ok in ["A101", "A-101", "S2.01", "M-201A", "E0.1", "FP-1", "G001", "A1.1", "(A-501)", "A1-25", "S0-02", "M1-01", "A5-0"] {
             assert!(is_sheet_number(ok), "{ok}");
         }
         for bad in ["101", "ABCD-1", "A-", "PLAN", "A-101-B", "a101", "12'-6\"", "4X", "A.B"] {
@@ -306,6 +347,17 @@ mod tests {
         assert_eq!(parse_label("S-201 Foundation Plan"), SheetName { number: Some("S-201".into()), title: Some("Foundation Plan".into()) });
         assert_eq!(parse_label("COVER SHEET"), SheetName { number: None, title: Some("Cover Sheet".into()) });
         assert_eq!(parse_label("A-501").display(), "A-501");
+        // Prefixes before the number: paper size, project number.
+        let n = |l: &str| parse_label(l).number;
+        assert_eq!(n("E1 A1-25 - SEATING DIAGRAM - LEVEL 5 - SUITES"), Some("A1-25".into()));
+        assert_eq!(parse_label("B3181.00 S0-02 - REINFORCING DETAILS").title.as_deref(), Some("Reinforcing Details"));
+        assert_eq!(n("B3181.00 S0-02 - REINFORCING DETAILS"), Some("S0-02".into()));
+        assert_eq!(n("SF.9 M1-01 - HVAC 1 - FIELD PLAN - OVERALL"), Some("M1-01".into()));
+        assert_eq!(n("E1 A1-25 SEATING DIAGRAM"), Some("A1-25".into()));
+        assert_eq!(parse_label("SF.9 M1-01 - HVAC 1 - FIELD PLAN").title.as_deref(), Some("Hvac 1 - Field Plan"));
+        // Plain labels unchanged.
+        assert_eq!(n("A-101 - FIRST FLOOR PLAN - REVISED"), Some("A-101".into()));
+        assert_eq!(n("S2.01 2ND FLOOR FRAMING"), Some("S2.01".into()));
     }
 
     #[test]

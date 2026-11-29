@@ -663,8 +663,14 @@ impl App {
         match Project::load(&path) {
             Ok(data) => {
                 self.set_project(path, data);
-                // Issues whose sheets were never read (closed mid-read).
-                let unread: Vec<u64> = self.project.as_ref().map(|p| p.data.issues.iter().filter(|i| i.sheets.is_empty()).map(|i| i.id).collect()).unwrap_or_default();
+                // Issues whose sheets were never read (closed mid-read), or
+                // all of them when sheet numbers are now read better (pages
+                // numbered by hand are kept).
+                let stale = self.project.as_ref().is_some_and(|p| p.data.reader < crate::project::READER);
+                if let Some(p) = self.project.as_mut() {
+                    p.data.reader = crate::project::READER;
+                }
+                let unread: Vec<u64> = self.project.as_ref().map(|p| p.data.issues.iter().filter(|i| stale || i.sheets.is_empty()).map(|i| i.id).collect()).unwrap_or_default();
                 for id in unread {
                     self.read_issue_sheets(id);
                 }
