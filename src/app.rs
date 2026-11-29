@@ -69,6 +69,12 @@ fn base_max_px(vram_mb: u64, warp: bool) -> f32 {
         _ => 4096.0,
     }
 }
+/// First whole-sheet image (px, long edge): quick on any sheet, so the page
+/// shows at once. The full-size one follows only if this one was fast.
+const QUICK_BASE_PX: f32 = 2048.0;
+/// A quick base slower than this (ms) means the sheet is expensive to draw
+/// (huge photos, dense hatching): don't queue the full-size one.
+const UPGRADE_BELOW_MS: f32 = 1200.0;
 /// Time constant of the animated zoom (seconds).
 const ZOOM_TAU: f32 = 0.045;
 /// Each sharp render costs about the same regardless of area (the whole page's
@@ -291,6 +297,8 @@ pub struct App {
     /// Sharp renders of recently seen views (any sheet near the current one),
     /// least recently added first.
     details: Vec<Cached>,
+    /// How long each sheet's whole-sheet image took: (long edge px, ms).
+    base_ms: HashMap<(u64, u32), (u32, f32)>,
     detail_budget: u64,
     /// Sharp renders requested for the current view (one per visible layer).
     posted: Vec<Job>,
@@ -764,6 +772,7 @@ impl App {
             find: None,
             panel_scroll: [0.0; 6],
             details: Vec::new(),
+            base_ms: HashMap::new(),
             detail_budget,
             posted: Vec::new(),
             failed: HashSet::new(),
@@ -1331,10 +1340,19 @@ impl App {
         self.invalidate();
     }
 
-    fn base_job(&self, doc: &Doc, page: u32, prefetch: bool) -> Job {
+    /// The whole-sheet image `page` still needs: a quick one first, then
+    /// the full-size one if the quick one was fast. `None` when done.
+    fn base_wanted(&self, doc: &Doc, page: u32, prefetch: bool) -> Option<Job> {
+        let cap = base_max_px(self.gfx.dedicated_vram_mb, self.gfx.gpu.warp).min(self.gfx.max_bitmap as f32 - 2.0);
+        let quick = cap.min(QUICK_BASE_PX);
+        let Some(have) = self.bases.get(&(doc.id, page)) else { return Some(self.base_job(doc, page, prefetch, quick)) };
+        let have_px = have.job.w.max(have.job.h) as f32;
+        let fast = self.base_ms.get(&(doc.id, page)).is_some_and(|(_, ms)| *ms < UPGRADE_BELOW_MS);
+        (have_px + 2.0 < cap && fast).then(|| self.base_job(doc, page, true, cap))
+    }
+
+    fn base_job(&self, doc: &Doc, page: u32, prefetch: bool, max_px: f32) -> Job {
         let (pw, ph) = doc.pages[page as usize];
-        let cap = base_max_px(self.gfx.dedicated_vram_mb, self.gfx.gpu.warp);
-        let max_px = cap.min(self.gfx.max_bitmap as f32 - 2.0);
         let scale = (max_px / pw.max(ph)).min(4.0);
         let w = (pw * scale).ceil().max(1.0) as u32;
         let h = (ph * scale).ceil().max(1.0) as u32;
@@ -1471,8 +1489,8 @@ impl App {
         }
         // 2. Whole-sheet images of the visible layers.
         for (d, p) in &layers {
-            if !self.bases.contains_key(&(d.id, *p)) {
-                jobs.push(self.base_job(d, *p, false));
+            if let Some(j) = self.base_wanted(d, *p, false) {
+                jobs.push(j);
             }
         }
         // 3. Once settled: the same view on neighbouring same-size sheets.
@@ -1502,7 +1520,9 @@ impl App {
             for off in PREFETCH {
                 let q = c + off;
                 if q >= 0 && q < d.pages.len() as i64 && !self.bases.contains_key(&(d.id, q as u32)) {
-                    jobs.push(self.base_job(d, q as u32, true));
+                    if let Some(j) = self.base_wanted(d, q as u32, true) {
+                        jobs.push(j);
+                    }
                 }
             }
         }
@@ -1683,6 +1703,7 @@ impl App {
                     self.posted.retain(|d| d.key() != job.key());
                     match job.kind {
                         JobKind::Base => {
+                            self.base_ms.insert((job.doc_id, job.page), (job.w.max(job.h), ms));
                             self.bases.insert((job.doc_id, job.page), Cached { job, bmp });
                         }
                         JobKind::Detail => self.insert_detail(Cached { job, bmp }),

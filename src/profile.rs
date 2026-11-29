@@ -107,7 +107,8 @@ fn profile_sheet(doc: &mut Document, page: u32, size: (f32, f32), label: &str) -
 }
 
 /// Profile every sheet of every PDF under `inputs`.
-pub fn run(inputs: &[PathBuf], progress: &mut dyn FnMut(&str)) -> Vec<SheetRow> {
+/// `pages`: only these sheets of each file (1-based, inclusive).
+pub fn run(inputs: &[PathBuf], pages: Option<(u32, u32)>, progress: &mut dyn FnMut(&str)) -> Vec<SheetRow> {
     let mut files = Vec::new();
     for i in inputs {
         pdfs_in(i, &mut files, 0);
@@ -128,11 +129,14 @@ pub fn run(inputs: &[PathBuf], progress: &mut dyn FnMut(&str)) -> Vec<SheetRow> 
         let open_ms = t.elapsed().as_secs_f64() * 1000.0;
         let labels = doc.labels(sizes.len());
         for (i, size) in sizes.iter().enumerate() {
+            if pages.is_some_and(|(a, b)| (i as u32 + 1) < a || (i as u32 + 1) > b) {
+                continue;
+            }
             let label = labels.get(i).cloned().unwrap_or_default();
             let mut r = profile_sheet(&mut doc, i as u32, *size, &label);
             r.file = name.clone();
             r.file_mb = mb;
-            r.open_ms = if i == 0 { open_ms } else { 0.0 };
+            r.open_ms = if rows.last().is_none_or(|l: &SheetRow| l.file != name) { open_ms } else { 0.0 };
             rows.push(r);
         }
     }

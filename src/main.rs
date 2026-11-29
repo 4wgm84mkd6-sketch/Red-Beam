@@ -595,17 +595,24 @@ fn main() -> Result<()> {
     if args.first().is_some_and(|a| a == "--profile") {
         let mut inputs = Vec::new();
         let mut out = None;
+        let mut pages = None;
         let mut it = args[1..].iter();
         while let Some(a) = it.next() {
             if a == "--out" {
                 out = it.next().map(PathBuf::from);
+            } else if a == "--pages" {
+                // "30" or "25-35"
+                pages = it.next().and_then(|p| p.to_str()).and_then(|p| {
+                    let (a, b) = p.split_once('-').unwrap_or((p, p));
+                    Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+                });
             } else if a != "--quiet" {
                 inputs.push(PathBuf::from(a));
             }
         }
         if inputs.is_empty() {
             if !quiet {
-                error_box(HWND::default(), "Usage: RedBeam.exe --profile <PDF or folder of PDFs>... [--out <folder>]");
+                error_box(HWND::default(), "Usage: RedBeam.exe --profile <PDF or folder of PDFs>... [--pages 25-35] [--out <folder>]");
             }
             std::process::exit(2);
         }
@@ -613,7 +620,7 @@ fn main() -> Result<()> {
             let base = if inputs[0].is_dir() { inputs[0].clone() } else { inputs[0].parent().map(PathBuf::from).unwrap_or_default() };
             base.join("Red-Beam sheet profile")
         });
-        let rows = profile::run(&inputs, &mut |_| {});
+        let rows = profile::run(&inputs, pages, &mut |_| {});
         let report = profile::summary(&rows, &inputs, &update::build_label());
         let written = std::fs::create_dir_all(&out)
             .and_then(|_| std::fs::write(out.join("profile.csv"), profile::csv(&rows)))

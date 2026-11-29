@@ -330,7 +330,7 @@ To measure how your own sheets behave, run this in a Command Prompt:
 RedBeam.exe --profile "C:\Jobs\Tower\Sheets"
 ```
 
-You can give it one or more PDFs or folders. Folders are searched for PDFs. Nothing is changed. When it's done, Windows Explorer opens a **Red-Beam sheet profile** folder next to the drawings (or the folder given with `--out`), containing:
+You can give it one or more PDFs or folders. Folders are searched for PDFs. Add `--pages 25-35` to profile only some sheets of each file. Nothing is changed. When it's done, Windows Explorer opens a **Red-Beam sheet profile** folder next to the drawings (or the folder given with `--out`), containing:
 
 * **profile.md:** the summary.
   * Median and worst parse and render times at four zoom levels: thumbnail, fit to screen, the 4096 px base image, and zoomed right in at 300 dpi.
