@@ -70,9 +70,11 @@ pub struct ReportJump {
     pub old_path: PathBuf,
     pub old_page: u32,
     pub shift: (f32, f32),
-    pub changes: Vec<Change>,
+    /// Known changes (`None`: let the compare find them).
+    pub changes: Option<Vec<Change>>,
     pub empty: Vec<RectF>,
-    pub ix: usize,
+    /// Zoom to this change (`None`: keep the view).
+    pub ix: Option<usize>,
 }
 
 impl App {
@@ -265,7 +267,7 @@ impl App {
             })
             .collect();
         let empty = d.empty_clouds.iter().map(|r| RectF::new(r[0], r[1], r[2], r[3])).collect();
-        self.report_jump = Some(ReportJump { new_path, new_page: d.new.page, old_path, old_page: d.old.page, shift: d.shift, changes, empty, ix });
+        self.report_jump = Some(ReportJump { new_path, new_page: d.new.page, old_path, old_page: d.old.page, shift: d.shift, changes: Some(changes), empty, ix: Some(ix) });
         self.try_report_jump();
     }
 
@@ -277,7 +279,11 @@ impl App {
             if self.opening.as_ref().is_some_and(|o| same_path(&o.1, &j.new_path)) {
                 return;
             }
-            self.open_at(j.new_path.clone(), j.new_page);
+            if self.restore.as_ref().is_some_and(|r| same_path(&r.path, &j.new_path)) {
+                self.open(j.new_path.clone()); // keeps the view (sheet history)
+            } else {
+                self.open_at(j.new_path.clone(), j.new_page);
+            }
             return;
         }
         if self.doc.as_ref().is_some_and(|d| d.current != j.new_page) {
@@ -295,23 +301,29 @@ impl App {
         };
         c.mode = super::CmpMode::Overlay;
         c.offset = j.old_page as i64 - j.new_page as i64;
-        c.changes.insert(key, j.changes.clone());
-        c.shifts.insert(key, j.shift);
-        c.empty_clouds.insert(key, j.empty.clone());
+        if let Some(ch) = &j.changes {
+            c.changes.insert(key, ch.clone());
+            c.shifts.insert(key, j.shift);
+            c.empty_clouds.insert(key, j.empty.clone());
+        }
         if c.doc.is_none() {
             return; // still opening; called again when it has
         }
         // 3. Zoom to the change.
         self.report_jump = None;
-        if j.changes.is_empty() {
-            // Only an empty cloud: show it.
-            if let Some(r) = j.empty.first() {
-                c.change_ix = None;
-                self.zoom_to_rect(*r);
+        c.change_ix = None;
+        match (j.ix, j.changes.as_deref()) {
+            (Some(ix), Some(ch)) if !ch.is_empty() => {
+                c.change_ix = Some(ix.min(ch.len() - 1));
+                self.go_to_change(0);
             }
-        } else {
-            c.change_ix = Some(j.ix.min(j.changes.len() - 1));
-            self.go_to_change(0);
+            // Only an empty cloud: show it.
+            (Some(_), _) => {
+                if let Some(r) = j.empty.first() {
+                    self.zoom_to_rect(*r);
+                }
+            }
+            (None, _) => {}
         }
         self.update_jobs(true);
         self.invalidate();

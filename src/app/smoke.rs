@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 30] = [
+const STEPS: [&str; 32] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -49,6 +49,8 @@ const STEPS: [&str; 30] = [
     "28-project-register",
     "29-report-jump",
     "30-cloud-check",
+    "31-sheet-history",
+    "32-history-first",
 ];
 
 pub struct Smoke {
@@ -203,6 +205,17 @@ impl App {
                 sm.note(format!("cloud check view: {sheet}, changes marked NOT CLOUDED: {flagged:?}"));
                 if flagged != Some(1) {
                     sm.note("ERROR: M-301's change should be marked NOT CLOUDED");
+                }
+            }
+        }
+        if step == "32-history-first" {
+            let sheet = self.doc.as_ref().map(|d| format!("{} sheet {}", d.name, d.current + 1)).unwrap_or_default();
+            let ix = self.history.as_ref().map(|h| h.ix);
+            let cmp = self.cmp.is_some();
+            if let Some(sm) = self.smoke.as_mut() {
+                sm.note(format!("history step back: {sheet}, version {ix:?}, comparing {cmp}"));
+                if ix != Some(0) || !sheet.contains("rev1") || cmp {
+                    sm.note("ERROR: stepping back should show the DD version on its own");
                 }
             }
         }
@@ -704,6 +717,21 @@ impl App {
                         }
                     }
                 }
+            }
+            "31-sheet-history" => {
+                // M-301 is on screen (from the cloud check): its timeline.
+                self.open_history();
+                let note = match &self.history {
+                    Some(h) => format!("history of {}: {} at {}", h.number, h.versions.iter().map(|v| format!("{} ({:?} changes)", v.name, v.changes)).collect::<Vec<_>>().join(", "), h.ix),
+                    None => "ERROR: no sheet history opened".into(),
+                };
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(note);
+                }
+            }
+            "32-history-first" => {
+                // Scrub back to the first version.
+                self.history_step(-1);
             }
             "29-report-jump" => {
                 // Click the first changed sheet of the CD set's report.

@@ -74,6 +74,8 @@ pub enum PRow {
     Reopen(PathBuf),
     AddIssue,
     CloseProject,
+    /// Timeline of the sheet on screen.
+    History,
     Issue(u64),
     Reread(u64),
     RemoveIssue(u64),
@@ -114,7 +116,12 @@ impl App {
         let half = (c.w() - 26.0 * s) / 2.0;
         rows.push((PRow::AddIssue, RectF::new(c.l + 10.0 * s, y, c.l + 10.0 * s + half, y + 32.0 * s)));
         rows.push((PRow::CloseProject, RectF::new(c.r - 10.0 * s - half, y, c.r - 10.0 * s, y + 32.0 * s)));
-        y += 46.0 * s;
+        y += 40.0 * s;
+        if self.doc.is_some() && !p.data.issues.is_empty() {
+            rows.push((PRow::History, RectF::new(c.l + 10.0 * s, y, c.r - 10.0 * s, y + 32.0 * s)));
+            y += 40.0 * s;
+        }
+        y += 6.0 * s;
         for iss in p.data.issues.iter().rev() {
             rows.push((PRow::Issue(iss.id), RectF::new(c.l + 6.0 * s, y, c.r - 6.0 * s, y + 44.0 * s)));
             y += 48.0 * s;
@@ -234,6 +241,7 @@ impl App {
                 }
                 PRow::AddIssue => button("Add issue\u{2026}"),
                 PRow::CloseProject => button("Close project"),
+                PRow::History => button(if self.history.is_some() { "Hide sheet history   (Ctrl+H)" } else { "This sheet's history\u{2026}   (Ctrl+H)" }),
                 PRow::Reread(_) => {
                     self.fill(r, if hover(r) { ACCENT } else { BTN_BG }, 1.0);
                     self.text("Read again", &self.fonts.ui_center, r, TEXT);
@@ -360,8 +368,10 @@ impl App {
             PRow::OpenProject => self.pending_project_dialog = Some(true),
             PRow::Reopen(path) => self.open_project(path),
             PRow::AddIssue => self.pending_menu = Some(MenuKind::AddIssue),
+            PRow::History => self.toggle_history(),
             PRow::CloseProject => {
                 self.cancel_reports();
+                self.history = None;
                 self.project = None;
                 self.settings.last_project = None;
                 self.settings.save();

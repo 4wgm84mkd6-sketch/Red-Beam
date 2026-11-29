@@ -27,6 +27,7 @@ mod markup_extras;
 mod markuplist;
 mod markups;
 mod panel;
+mod history;
 mod projects;
 mod report;
 mod session;
@@ -128,6 +129,8 @@ Ctrl+Shift+K\tSplit view: two sheets of this set side by side\n\
 Tab\tCompare: overlay \u{2192} old \u{2192} new\n\
 ,  /  .\tCompare: previous / next detected change\n\
 [  /  ]\tCompare: shift the old sheet pairing\n\
+Ctrl+H\tSheet history: every version of this sheet (project)\n\
+Ctrl+Shift+\u{2190} / \u{2192}\tSheet history: older / newer version\n\
 F2\tPerformance readout\n\
 F4\tSwitch PDF engine (PDFium / Windows)\n\
 F1  or  ?\tToggle this help";
@@ -406,6 +409,7 @@ pub struct App {
     project_ch: projects::ProjectChannel,
     report_ch: report::ReportChannel,
     report_jump: Option<report::ReportJump>,
+    history: Option<history::SheetHistory>,
     pub pending_sheet_save: Option<extras::SheetJob>,
     /// Save-a-copy request: Some((with takeoffs, flattened)).
     pub pending_pdf_save: Option<(bool, bool)>,
@@ -832,6 +836,7 @@ impl App {
             project_ch: projects::ProjectChannel::new(),
             report_ch: report::ReportChannel::new(),
             report_jump: None,
+            history: None,
             pending_sheet_save: None,
             pending_pdf_save: None,
             pending_print: false,
@@ -2350,6 +2355,7 @@ impl App {
                 self.paint_snap_marker();
             }
             ctx.PopAxisAlignedClip();
+            self.paint_history();
             self.paint_tools_ui();
             self.paint_tabs();
             self.paint_panel();
@@ -2416,6 +2422,8 @@ impl App {
             self.zoom_center(self.s() / from);
         } else if !ctrl && ch_(b'W') {
             self.apply_fit(FitMode::Width);
+        } else if ctrl && self.history.is_some() && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 && (k == VK_LEFT || k == VK_RIGHT) {
+            self.history_step(if k == VK_RIGHT { 1 } else { -1 });
         } else if ctrl && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 && (k == VK_NEXT || k == VK_PRIOR) {
             self.step_discipline(if k == VK_NEXT { 1 } else { -1 });
         } else if k == VK_NEXT || (ctrl && k == VK_RIGHT) || (!ctrl && ch_(b'N')) {
@@ -2722,6 +2730,9 @@ impl App {
                     // Settings: wheel zooms (Ctrl+wheel scrolls), or wheel
                     // scrolls (Ctrl+wheel zooms).
                     let zoom = self.settings.wheel_zooms != ctrl;
+                    if self.history_wheel(pt.x as f32, pt.y as f32, delta) {
+                        return Some(0);
+                    }
                     if self.show_help {
                         self.help_scroll = (self.help_scroll - delta * step).max(0.0);
                         self.invalidate();
@@ -2768,6 +2779,8 @@ impl App {
                         if left {
                             self.panel_click(fx, fy);
                         }
+                    } else if left && self.history_down(fx, fy) {
+                        SetCapture(hwnd);
                     } else if self.doc.is_some() {
                         if left {
                             if let Some(tb) = self.toolbar_hit(fx, fy) {
@@ -2813,6 +2826,9 @@ impl App {
                 WM_MOUSEMOVE => {
                     let (x, y) = (lo(lp), hi(lp));
                     self.mouse = (x, y);
+                    if self.history_drag(x as f32) {
+                        return Some(0);
+                    }
                     if self.markup_draft_move(x as f32, y as f32) || self.edit_drag_move(x as f32, y as f32) {
                         return Some(0);
                     }
@@ -2842,6 +2858,10 @@ impl App {
                     Some(0)
                 }
                 WM_LBUTTONUP | WM_MBUTTONUP => {
+                    if msg == WM_LBUTTONUP && self.history_up(lo(lp) as f32, hi(lp) as f32) {
+                        let _ = ReleaseCapture();
+                        return Some(0);
+                    }
                     if msg == WM_LBUTTONUP && self.markup_draft_up(lo(lp) as f32, hi(lp) as f32) {
                         let _ = ReleaseCapture();
                         return Some(0);

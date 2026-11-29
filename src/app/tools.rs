@@ -640,6 +640,7 @@ impl App {
             || (y < self.tabbar_h() && x >= self.left_inset())
             || self.toolbar_rects().iter().any(|r| r.contains_pt(x, y))
             || self.qty_panel_rect().is_some_and(|r| r.contains_pt(x, y))
+            || self.history_rect().is_some_and(|r| r.contains_pt(x, y))
     }
 
     /// What a toolbar button does, with its shortcut.
@@ -2078,6 +2079,7 @@ impl App {
                 self.markup_mode = !self.markup_mode;
                 self.set_tool(Tool::Select);
             }
+            _ if ctrl_key(b'H') => self.toggle_history(),
             _ if self.markup_mode && self.markup_key(vk) => {}
             VK_DELETE => self.delete_selected(),
             VK_ESCAPE if !self.pending_pts.is_empty() => {

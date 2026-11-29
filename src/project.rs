@@ -342,7 +342,6 @@ impl Project {
 
     /// Every version of a sheet (by number) across the issues, oldest
     /// first: (issue, sheet).
-    #[allow(dead_code)] // sheet history view (build 3.4)
     pub fn history(&self, number: &str) -> Vec<(&Issue, &SheetRef)> {
         let key = normalize(number);
         self.issues.iter().flat_map(|i| i.sheets.iter().filter(|s| s.number.as_deref().map(normalize) == Some(key.clone())).map(move |s| (i, s))).collect()
