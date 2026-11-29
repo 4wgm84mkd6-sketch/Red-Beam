@@ -167,7 +167,16 @@ pub fn scan(paths: &[Vec<Seg>], words: &[(String, [f32; 4])]) -> Scan {
     }
     // Architectural scales, however the words were split: 1/8" = 1'-0",
     // 1/8"=1'-0", 3/4 " = 1' - 0 ". Work on the text with spaces removed.
-    let joined: String = toks.concat().chars().filter(|c| !c.is_whitespace()).collect::<String>().replace(['\u{201D}', '\u{2033}'], "\"").replace(['\u{2019}', '\u{2032}'], "'");
+    // Words break at "/" (and drop it), so "1/8\"" arrives as "1", "8\"":
+    // put the slash back between a number and the digits after it.
+    let mut glued = String::new();
+    for (k, t) in toks.iter().enumerate() {
+        if k > 0 && toks[k - 1].chars().all(|c| c.is_ascii_digit()) && !toks[k - 1].is_empty() && t.starts_with(|c: char| c.is_ascii_digit()) && t.contains('"') {
+            glued.push('/');
+        }
+        glued.push_str(t);
+    }
+    let joined: String = glued.chars().filter(|c| !c.is_whitespace()).collect::<String>().replace(['\u{201D}', '\u{2033}'], "\"").replace(['\u{2019}', '\u{2032}'], "'");
     let b = joined.as_bytes();
     let mut i = 0;
     while let Some(k) = joined[i..].find("\"=") {
@@ -244,7 +253,7 @@ mod tests {
         assert_eq!(s.number_tags, vec!["UNIT 101".to_string(), "850".to_string(), "B204".to_string()]);
         assert_eq!(s.scales, vec!["1:100".to_string(), "1/8\" = 1'-0\"".to_string()]);
         // Split differently by the text extraction.
-        let w2: Vec<(String, [f32; 4])> = ["SCALE:", "3/4", "\"", "=", "1'", "-", "0\""].iter().map(|t| (t.to_string(), [0.0; 4])).collect();
+        let w2: Vec<(String, [f32; 4])> = ["SCALE:", "3", "4\"", "=", "1'", "-", "0\""].iter().map(|t| (t.to_string(), [0.0; 4])).collect();
         assert_eq!(scan(&[], &w2).scales, vec!["3/4\" = 1'-0\"".to_string()]);
     }
 }
