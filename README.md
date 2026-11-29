@@ -278,6 +278,16 @@ A project keeps every issue of a job's drawings in one place: the DD set, the 10
 
 Clouds left on from earlier issues aren't reported as empty. Changes at the same spot on most sheets (the title block's date and revision fields) aren't counted as design changes. The live compare (Ctrl+K) shows the same flags whenever the new sheet has clouds. Clouds drawn as PDF markups (rather than in the drawing) aren't checked yet.
 
+**Carry forward.** When an issue is compared, the takeoffs and markups on each sheet's previous version are carried onto the new version automatically:
+
+* Everything moves by the alignment offset, so it lands in the right place on a re-plotted sheet.
+* Points that sat exactly on a corner of the old drawing snap to the matching corner of the new one.
+* Sheet scales, detail scales, groups and layers come along.
+* Anything sitting on a changed area gets an amber **REVIEW** frame. Right-click it and choose **Mark reviewed** once it's checked.
+* The issue shows "Carried forward: 42 takeoffs, 6 markups (5 to review)".
+
+Carried items are saved in the new PDF's own takeoff file (the PDFs are never touched), and carrying again never adds anything twice. Issues are compared oldest first, so a takeoff follows the sheet through every issue: DD → CD → Bulletin 1 → Bulletin 2.
+
 **Sheet history.** Press **Ctrl+H** (or **This sheet's history…** in the Project tab) on any sheet of the project to show its timeline along the bottom of the drawing: one card per issue that contains the sheet, with the issue's name, phase, date and how many changes it brought. The strip scrolls sideways with the mouse wheel or by dragging. Click a card, or press **Ctrl+Shift+← / →**, to step through the versions. Each version opens with the one before it overlaid and its changes highlighted, at the same zoom and position, so you can watch a detail evolve from DD to the last bulletin. The first version shows on its own. **Ctrl+H** or **×** hides the strip.
 
 The report is saved in the project file, so it is there next time without comparing again. Adding an issue between two others, re-reading one or removing one redoes the reports after it.
@@ -365,6 +375,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/app/session.rs` | Open tabs remembered for reopening after a crash or update; startup recovery prompt |
 | `src/project.rs` | Projects: issues, phases, sheet matching across issues, sheet register (unit-tested) |
 | `src/clouds.rs` | Cloud check: finds revision clouds and delta tags in vector paths, erases them before comparing, flags unclouded changes and empty clouds (unit-tested) |
+| `src/carry.rs` | Carry forward: moves a sheet's takeoffs and markups to its next version, re-snaps points, flags items on changed areas (unit-tested) |
 | `src/app/history.rs` | Sheet history: timeline strip of a sheet's versions across issues, scrubbing with overlay compare |
 | `src/app/report.rs` | Issue report: background compare of matched sheets, thumbnails, report PDF, click-through to compare |
 | `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |

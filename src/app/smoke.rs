@@ -680,6 +680,34 @@ impl App {
                 let folder = out.join("project");
                 let _ = std::fs::remove_dir_all(&folder);
                 let _ = std::fs::create_dir_all(&folder);
+                // The job folder holds its own copies of the drawings.
+                for f in ["sample-set-rev1.pdf", "sample-bulletin.pdf", "sample-cd.pdf"] {
+                    let _ = std::fs::copy(pdf.with_file_name(f), folder.join(f));
+                }
+                // A takeoff and a markup on the DD set, to carry forward.
+                let dd = serde_json::json!({
+                    "version": 2, "units": "FeetInches", "next_id": 10,
+                    "scales": {"1": {"real_in_per_dip": 1.0, "label": "1/8\" = 1'-0\""}, "2": {"real_in_per_dip": 1.0, "label": "1/8\" = 1'-0\""}, "3": {"real_in_per_dip": 1.0, "label": "1/8\" = 1'-0\""}},
+                    "groups": [{"name": "General", "color": 14035500}],
+                    "items": [
+                        {"id": 1, "sheet": 2, "kind": "Area", "group": "General", "points": [[650.0, 1990.0], [1120.0, 1990.0], [1120.0, 2080.0], [650.0, 2080.0]]},
+                        {"id": 2, "sheet": 2, "kind": "Length", "group": "General", "points": [[300.0, 700.0], [900.0, 700.0]]},
+                        {"id": 3, "sheet": 1, "kind": "Length", "group": "General", "points": [[500.0, 600.0], [1200.0, 600.0]]}
+                    ],
+                    "markups": [
+                        {"id": 4, "sheet": 3, "kind": "Cloud", "points": [[2160.0, 1320.0], [2290.0, 1470.0]], "color": 14035500, "width": 2.0, "font": 14.0}
+                    ]
+                });
+                match serde_json::from_value::<crate::takeoff::Takeoff>(dd) {
+                    Ok(t) => {
+                        let _ = t.save(&crate::takeoff::Takeoff::sidecar_path(&folder.join("sample-set-rev1.pdf")));
+                    }
+                    Err(e) => {
+                        if let Some(sm) = self.smoke.as_mut() {
+                            sm.note(format!("ERROR: test takeoff: {e}"));
+                        }
+                    }
+                }
                 self.create_project(folder.clone(), "Sample Project".into());
                 let issues = [
                     ("DD Set", "2026-06-01", "sample-set-rev1.pdf"),
@@ -687,7 +715,7 @@ impl App {
                     ("100% CD", "2026-09-01", "sample-cd.pdf"),
                 ];
                 for (name, date, file) in issues {
-                    let f = pdf.with_file_name(file);
+                    let f = folder.join(file);
                     if !f.exists() {
                         if let Some(sm) = self.smoke.as_mut() {
                             sm.note(format!("ERROR: {} is missing", f.display()));
@@ -791,6 +819,30 @@ impl App {
             if !ok {
                 notes.push("ERROR: the cloud check is not as expected".into());
             }
+        }
+        // Carry forward: the CD set's takeoff came from the DD set (S-201,
+        // M-301) and, for A-101, through the re-plotted bulletin and back.
+        let folder = p.folder();
+        let cd_take = crate::takeoff::Takeoff::load(&crate::takeoff::Takeoff::sidecar_path(&folder.join("sample-cd.pdf")));
+        for iss in &p.data.issues {
+            if let Some(r) = &iss.report {
+                let n = r.carried();
+                notes.push(format!("carried onto {}: {} takeoffs, {} markups, {} to review", iss.name, n.measures, n.markups, n.review));
+            }
+        }
+        match &cd_take {
+            Some(t) => {
+                let a101 = t.items.iter().find(|m| m.sheet == 1).map(|m| m.points.clone());
+                let s201: Vec<(crate::takeoff::Kind, bool)> = t.items.iter().filter(|m| m.sheet == 2).map(|m| (m.kind, t.review_items.contains(&m.id))).collect();
+                let m301 = t.markups.iter().find(|m| m.sheet == 3).map(|m| t.review_markups.contains(&m.id));
+                notes.push(format!("CD takeoff: A-101 length {a101:?}; S-201 (kind, review) {s201:?}; M-301 markup to review {m301:?}; scales {:?}", t.scales.keys().collect::<Vec<_>>()));
+                let back = a101.is_some_and(|p| (p[0][0] - 500.0).abs() < 2.0 && (p[0][1] - 600.0).abs() < 2.0 && (p[1][0] - 1200.0).abs() < 2.0);
+                let flags = s201.contains(&(crate::takeoff::Kind::Area, true)) && s201.contains(&(crate::takeoff::Kind::Length, false)) && m301 == Some(true);
+                if !back || !flags || t.scales.len() < 3 {
+                    notes.push("ERROR: carry forward is not as expected".into());
+                }
+            }
+            None => notes.push("ERROR: nothing was carried onto the CD set".into()),
         }
         let cd = p.data.issues.last().map(|i| p.data.register(i.id)).unwrap_or_default();
         let ok = p.data.issues.len() == 3

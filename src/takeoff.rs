@@ -261,6 +261,12 @@ pub struct Takeoff {
     /// PDF layers (CAD exports) not drawn.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hidden_layers: Vec<String>,
+    /// Measurements carried forward onto a changed area: to review.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub review_items: std::collections::BTreeSet<u64>,
+    /// Markups carried forward onto a changed area: to review.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub review_markups: std::collections::BTreeSet<u64>,
 }
 
 /// A region of a sheet drawn at a different scale (e.g. a 1/4" detail on

@@ -34,7 +34,18 @@ pub struct Thumb {
 }
 
 pub enum ReportMsg {
-    Sheet { run: u64, proj: PathBuf, issue: u64, diff: Option<Box<SheetDiff>>, failed: Option<(String, String)>, thumb: Option<(String, Thumb)>, done: usize, total: usize },
+    Sheet {
+        run: u64,
+        proj: PathBuf,
+        issue: u64,
+        diff: Option<Box<SheetDiff>>,
+        failed: Option<(String, String)>,
+        thumb: Option<(String, Thumb)>,
+        /// Takeoffs and markups to carry onto the new sheet.
+        carry: Option<Box<CarryPlan>>,
+        done: usize,
+        total: usize,
+    },
     Done { run: u64, proj: PathBuf, issue: u64, against: u64, thumbs_only: bool },
 }
 
@@ -48,6 +59,16 @@ impl ReportChannel {
         let (tx, rx) = std::sync::mpsc::channel();
         ReportChannel { tx, rx }
     }
+}
+
+/// Takeoffs and markups of an old sheet, ready for its new version.
+pub struct CarryPlan {
+    /// The new version's PDF and sheet.
+    pub target: PathBuf,
+    pub page: u32,
+    /// The old sheet ("file#page"), so carrying again adds nothing twice.
+    pub from: String,
+    pub carried: crate::carry::Carried,
 }
 
 /// A report being built.
@@ -121,14 +142,15 @@ impl App {
                 let msg = if thumbs_only {
                     let diff = existing.iter().find(|d| d.new == new).cloned();
                     let thumb = diff.as_ref().and_then(|d| thumbnail(&mut docs, &folder, d, &cancel).ok()).map(|t| (new.key(), t));
-                    ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: None, failed: None, thumb, done: i + 1, total }
+                    ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: None, failed: None, thumb, carry: None, done: i + 1, total }
                 } else {
                     match compare(&mut docs, &folder, &old, &new, &cancel) {
                         Ok(diff) => {
                             let thumb = if diff.design_changes().next().is_none() && diff.empty_clouds.is_empty() { None } else { thumbnail(&mut docs, &folder, &diff, &cancel).ok().map(|t| (new.key(), t)) };
-                            ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: Some(Box::new(diff)), failed: None, thumb, done: i + 1, total }
+                            let carry = plan_carry(&mut docs, &folder, &old, &new, &diff, &cancel).map(Box::new);
+                            ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: Some(Box::new(diff)), failed: None, thumb, carry, done: i + 1, total }
                         }
-                        Err(e) => ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: None, failed: Some((new.label(), e)), thumb: None, done: i + 1, total },
+                        Err(e) => ReportMsg::Sheet { run, proj: proj.clone(), issue: id, diff: None, failed: Some((new.label(), e)), thumb: None, carry: None, done: i + 1, total },
                     }
                 };
                 if cancel.load(Ordering::Relaxed) {
@@ -146,12 +168,18 @@ impl App {
     pub(super) fn on_report_msgs(&mut self) {
         while let Ok(m) = self.report_ch.rx.try_recv() {
             match m {
-                ReportMsg::Sheet { run, proj, issue, diff, failed, thumb, done, total } => {
-                    let Some(p) = self.project.as_mut().filter(|p| same_path(&p.path, &proj)) else { continue };
-                    let Some(r) = p.running.get_mut(&issue).filter(|r| r.run == run) else { continue };
+                ReportMsg::Sheet { run, proj, issue, diff, failed, thumb, carry, done, total } => {
+                    if !self.project.as_ref().filter(|p| same_path(&p.path, &proj)).and_then(|p| p.running.get(&issue)).is_some_and(|r| r.run == run) {
+                        continue;
+                    }
+                    // Carry first (it writes the new sheet's takeoff).
+                    let counted = carry.map(|c| self.apply_carry(&c)).unwrap_or_default();
+                    let Some(p) = self.project.as_mut() else { continue };
+                    let Some(r) = p.running.get_mut(&issue) else { continue };
                     r.done = done;
                     r.total = total;
-                    if let Some(d) = diff {
+                    if let Some(mut d) = diff {
+                        d.carried = counted;
                         r.partial.sheets.push(*d);
                     }
                     if let Some(f) = failed {
@@ -179,6 +207,9 @@ impl App {
                     }
                     self.status = Some(format!("{name}: {changed} sheet{} changed, {n} change{}", if changed == 1 { "" } else { "s" }, if n == 1 { "" } else { "s" }));
                     self.save_project();
+                    // Reports run one at a time, oldest issue first: an
+                    // issue's carry starts from what the one before received.
+                    self.refresh_reports();
                 }
             }
             self.invalidate();
@@ -212,8 +243,17 @@ impl App {
                 _ => todo.push((iss.id, false)),
             }
         }
+        // Thumbnails can be drawn any time; comparisons go one at a time,
+        // oldest issue first (carry forward builds on the issue before).
+        let busy = p.running.values().any(|r| !r.thumbs_only);
+        let mut started = busy;
         for (id, thumbs_only) in todo {
-            self.start_report(id, thumbs_only);
+            if thumbs_only {
+                self.start_report(id, true);
+            } else if !started {
+                self.start_report(id, false);
+                started = true;
+            }
         }
     }
 
@@ -239,6 +279,46 @@ impl App {
 
     pub(super) fn reports_busy(&self) -> bool {
         self.project.as_ref().is_some_and(|p| !p.running.is_empty())
+    }
+
+    /// Add a carry to the new sheet's takeoff: the open drawing's, a
+    /// parked tab's, or the takeoff file next to the PDF.
+    fn apply_carry(&mut self, c: &CarryPlan) -> crate::carry::CarryCount {
+        use crate::takeoff::Takeoff;
+        if self.doc.as_ref().is_some_and(|d| same_path(&d.path, &c.target)) {
+            let n = crate::carry::apply(&mut self.takeoff, c.page, &c.carried, &c.from);
+            if n.measures + n.markups > 0 {
+                self.save_takeoff();
+                self.invalidate();
+            }
+            return n;
+        }
+        for t in self.tabs.iter_mut().flatten() {
+            if t.doc.as_ref().is_some_and(|d| same_path(&d.path, &c.target)) {
+                let n = crate::carry::apply(&mut t.takeoff, c.page, &c.carried, &c.from);
+                if n.measures + n.markups > 0 {
+                    let path = t.takeoff_path.clone().unwrap_or_else(|| Takeoff::sidecar_path(&c.target));
+                    if t.takeoff.save(&path).is_ok() {
+                        t.takeoff_path = Some(path);
+                    }
+                }
+                return n;
+            }
+        }
+        let side = Takeoff::sidecar_path(&c.target);
+        let fallback = super::tools::local_dir().map(|d| Takeoff::fallback_path(&c.target, &d));
+        let mut t = Takeoff::load(&side)
+            .or_else(|| fallback.as_ref().and_then(|f| Takeoff::load(f)))
+            .unwrap_or_else(|| Takeoff { units: self.settings.units_default, ..Takeoff::new() });
+        let n = crate::carry::apply(&mut t, c.page, &c.carried, &c.from);
+        if n.measures + n.markups > 0 && t.save(&side).is_err() {
+            if let Some(f) = fallback {
+                if let Err(e) = t.save(&f) {
+                    self.status = Some(format!("Could not save the carried takeoff: {e}"));
+                }
+            }
+        }
+        n
     }
 
     // ------------------------------------------------------- jumping in
@@ -385,6 +465,25 @@ impl App {
 
     // ---------------------------------------------------------- painting
 
+    /// Amber frame and tag around an item carried onto a changed area.
+    pub(super) fn paint_review(&self, pts: &[[f32; 2]]) {
+        if pts.is_empty() {
+            return;
+        }
+        let s = self.s();
+        let (a, b) = pts.iter().fold(([f32::MAX, f32::MAX], [f32::MIN, f32::MIN]), |(a, b), p| ([a[0].min(p[0]), a[1].min(p[1])], [b[0].max(p[0]), b[1].max(p[1])]));
+        let (p, q) = (self.to_screen(a), self.to_screen(b));
+        let pad = 10.0 * s;
+        let r = RectF::new(p[0] - pad, p[1] - pad, q[0] + pad, q[1] + pad);
+        unsafe {
+            self.brush.SetColor(&super::rgb(0xf9a825, 0.95));
+            self.gfx.ctx.DrawRectangle(&super::d2r(&r), &self.brush, 2.5 * s, None);
+        }
+        let tag = RectF::new(r.r - 70.0 * s, r.b, r.r, r.b + 18.0 * s);
+        self.fill(&tag, 0xf9a825, 0.95);
+        self.text("REVIEW", &self.fonts.label, &tag, 0x000000);
+    }
+
     /// Draw a report thumbnail into `r` (aspect kept, centred).
     pub(super) fn paint_thumb(&self, t: &Thumb, r: &RectF) {
         let props = crate::gfx::bitmap_props(D2D1_ALPHA_MODE_IGNORE, D2D1_BITMAP_OPTIONS_NONE);
@@ -397,6 +496,40 @@ impl App {
             self.gfx.ctx.DrawBitmap(&bmp, Some(&super::d2r(&dst)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
         }
     }
+}
+
+/// Plan carrying the old sheet's takeoffs and markups onto the new one.
+fn plan_carry(docs: &mut Docs, folder: &Path, old: &SheetRef, new: &SheetRef, diff: &SheetDiff, cancel: &AtomicBool) -> Option<CarryPlan> {
+    use crate::takeoff::Takeoff;
+    let op = folder.join(&old.file);
+    let side = Takeoff::sidecar_path(&op);
+    let fallback = super::tools::local_dir().map(|d| Takeoff::fallback_path(&op, &d));
+    let t = Takeoff::load(&side).or_else(|| fallback.and_then(|f| Takeoff::load(&f)))?;
+    if !t.items.iter().any(|m| m.sheet == old.page) && !t.markups.iter().any(|m| m.sheet == old.page) {
+        return None;
+    }
+    // Line work of both versions, to move points that sat on a corner
+    // onto the matching corner of the new drawing.
+    let np = folder.join(&new.file);
+    let index = |docs: &mut Docs, path: &Path, page: u32| -> Option<crate::snap::SnapIndex> {
+        let size = page_size(docs, path, page).ok()?;
+        let (doc, _) = open(docs, path).ok()?;
+        let (segs, dashed) = doc.line_work(page, size, cancel).ok()??;
+        Some(crate::snap::SnapIndex::build_flagged(&segs, &dashed, 8.0))
+    };
+    let (oi, ni) = (index(docs, &op, old.page), index(docs, &np, new.page));
+    let resnap = |p: [f32; 2], q: [f32; 2]| -> Option<[f32; 2]> {
+        let (oi, ni) = (oi.as_ref()?, ni.as_ref()?);
+        let (_, k) = oi.snap(p, 1.5)?;
+        if k != crate::snap::SnapKind::Endpoint {
+            return None;
+        }
+        let (s, k2) = ni.snap(q, 8.0)?;
+        (k2 == crate::snap::SnapKind::Endpoint).then_some(s)
+    };
+    let changes: Vec<[f32; 4]> = diff.changes.iter().map(|c| c.rect).collect();
+    let carried = crate::carry::plan(&t, old.page, diff.shift, &changes, &resnap);
+    Some(CarryPlan { target: np, page: new.page, from: format!("{}#{}", old.file.display(), old.page + 1), carried })
 }
 
 /// A PDF open in the report thread, with its page sizes.
@@ -451,6 +584,7 @@ fn compare(docs: &mut Docs, folder: &Path, old: &SheetRef, new: &SheetRef, cance
             .collect(),
         clouds: found.clouds,
         empty_clouds,
+        carried: Default::default(),
     })
 }
 

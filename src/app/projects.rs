@@ -174,13 +174,20 @@ impl App {
                         } else {
                             "\nNo revision clouds found".to_string()
                         };
-                        format!("Drawing changes since {}: {} of {} sheets, {} changes{fails}{clouds}", prev.name, r.changed().count(), r.sheets.len(), r.change_count())
+                        let n = r.carried();
+                        let carried = if n.measures + n.markups == 0 {
+                            String::new()
+                        } else {
+                            format!("\nCarried forward: {} takeoffs, {} markups ({} to review)", n.measures, n.markups, n.review)
+                        };
+                        format!("Drawing changes since {}: {} of {} sheets, {} changes{fails}{clouds}{carried}", prev.name, r.changed().count(), r.sheets.len(), r.change_count())
                     }
                     None => format!("Drawing changes since {}: waiting\u{2026}", prev.name),
                 };
                 y += 4.0 * s;
-                rows.push((PRow::ReportHeader(line), RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + 46.0 * s)));
-                y += 50.0 * s;
+                let lines = line.lines().count().max(1) as f32;
+                rows.push((PRow::ReportHeader(line), RectF::new(c.l + 16.0 * s, y, c.r - 8.0 * s, y + (10.0 + 18.0 * lines) * s)));
+                y += (14.0 + 18.0 * lines) * s;
                 if let Some((r, _)) = self.report_of(iss.id) {
                     let th = 64.0 * s;
                     for (n, d) in r.changed().enumerate() {

@@ -270,6 +270,7 @@ const CMD_DELETE_POINT: usize = 907;
 const CMD_DUPLICATE: usize = 908;
 const CMD_FILL_GAP: usize = 909;
 const CMD_MORE: usize = 940;
+const CMD_REVIEWED: usize = 960;
 const CMD_DELETE: usize = 909;
 const CMD_ADD_CUTOUT: usize = 910;
 const CMD_REMOVE_CUTOUT: usize = 911;
@@ -757,6 +758,21 @@ impl App {
     }
 
     pub fn menu_items(&self, kind: MenuKind) -> Vec<MenuItem> {
+        let mut v = self.menu_items_base(kind);
+        // Carried forward onto a changed area: offer to clear the flag.
+        let review = match kind {
+            MenuKind::Context { id, .. } => self.takeoff.review_items.contains(&id),
+            MenuKind::MarkupContext { id } => self.takeoff.review_markups.contains(&id),
+            _ => false,
+        };
+        if review {
+            v.insert(0, sep());
+            v.insert(0, item(CMD_REVIEWED, "Mark reviewed (the drawing changed under it)", false));
+        }
+        v
+    }
+
+    fn menu_items_base(&self, kind: MenuKind) -> Vec<MenuItem> {
         if let Some(v) = self.markup_menu_items(kind) {
             return v;
         }
@@ -1010,6 +1026,20 @@ impl App {
     }
 
     pub fn menu_result(&mut self, kind: MenuKind, cmd: usize) {
+        if cmd == CMD_REVIEWED {
+            match kind {
+                MenuKind::Context { id, .. } => {
+                    self.takeoff.review_items.remove(&id);
+                }
+                MenuKind::MarkupContext { id } => {
+                    self.takeoff.review_markups.remove(&id);
+                }
+                _ => {}
+            }
+            self.save_takeoff();
+            self.invalidate();
+            return;
+        }
         if cmd == 0 {
             self.stamp_at = None;
             return;
@@ -2614,6 +2644,9 @@ impl App {
         let units = self.takeoff.units;
         let scale = self.pending_pts.first().and_then(|p| self.takeoff.scale_at(sheet, *p)).or(self.takeoff.scale(sheet));
         for m in self.sheet_items() {
+            if self.takeoff.review_items.contains(&m.id) {
+                self.paint_review(&m.points);
+            }
             let color = self.takeoff.group_color(&m.group);
             let sel = self.selected == Some(m.id);
             let w = if sel { 3.5 * s } else { 2.0 * s };
@@ -3002,6 +3035,6 @@ impl App {
 }
 
 /// %LOCALAPPDATA%\Red-Beam
-fn local_dir() -> Option<PathBuf> {
+pub(super) fn local_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Red-Beam"))
 }

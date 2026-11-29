@@ -151,6 +151,9 @@ pub struct SheetDiff {
     /// Clouds new in this issue with no change inside.
     #[serde(default)]
     pub empty_clouds: Vec<[f32; 4]>,
+    /// Takeoffs and markups carried onto this sheet from its old version.
+    #[serde(default)]
+    pub carried: crate::carry::CarryCount,
 }
 
 impl SheetDiff {
@@ -176,6 +179,17 @@ pub struct IssueReport {
     /// Sheets that couldn't be compared, with the reason.
     #[serde(default)]
     pub failed: Vec<(String, String)>,
+}
+
+impl IssueReport {
+    /// Everything carried forward onto this issue's sheets.
+    pub fn carried(&self) -> crate::carry::CarryCount {
+        let mut n = crate::carry::CarryCount::default();
+        for s in &self.sheets {
+            n.add(s.carried);
+        }
+        n
+    }
 }
 
 impl IssueReport {

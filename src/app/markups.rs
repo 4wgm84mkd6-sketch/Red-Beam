@@ -682,6 +682,10 @@ impl App {
         }
         let s = self.s();
         for m in self.sheet_markups() {
+            if self.takeoff.review_markups.contains(&m.id) {
+                let b = m.bounds();
+                self.paint_review(&[[b[0], b[1]], [b[2], b[3]]]);
+            }
             self.paint_prims(&self.markup_prims(m));
             if let Some(r) = self.link_badge(m) {
                 self.fill(&r, 0x1e88e5, 0.95);
