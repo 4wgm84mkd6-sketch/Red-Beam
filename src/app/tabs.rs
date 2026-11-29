@@ -93,13 +93,30 @@ impl App {
             let _ = SetWindowTextW(self.hwnd, &windows::core::HSTRING::from(title));
         }
         self.sync_docs();
-        if self.fit != FitMode::None {
-            self.apply_fit(self.fit);
+        // Opened "at a sheet" (or keeping the view) but it was already open
+        // in this tab: go there now.
+        let restore = self.restore.take().filter(|r| self.doc.as_ref().is_some_and(|d| same_path(&d.path, &r.path)));
+        match restore {
+            Some(r) => {
+                self.go_to_page(r.page as i64);
+                if r.fit == FitMode::None {
+                    self.view = r.view;
+                    self.fit = r.fit;
+                    self.view_changed();
+                } else {
+                    self.apply_fit(r.fit);
+                }
+            }
+            None if self.fit != FitMode::None => self.apply_fit(self.fit),
+            None => {}
         }
         self.ensure_thumb_visible();
         self.update_jobs(true);
         self.save_session();
         self.invalidate();
+        // Waiting for this file: a report jump, sheet history, a search result.
+        self.try_report_jump();
+        self.apply_pending_focus();
     }
 
     pub(super) fn switch_tab(&mut self, i: usize) {
