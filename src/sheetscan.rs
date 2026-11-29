@@ -158,15 +158,39 @@ pub fn scan(paths: &[Vec<Seg>], words: &[(String, [f32; 4])]) -> Scan {
             let named = matches!(prev.as_str(), "UNIT" | "ROOM" | "RM" | "APT" | "SUITE" | "DOOR");
             s.number_tags.push(if named { format!("{} {t}", toks[i - 1]) } else { t.to_string() });
         }
-        // Scales: 1/8" = 1'-0"  (as words "1/8\"", "=", "1'-0\"") or 1:100.
-        if t.ends_with('"') && t.contains('/') && toks.get(i + 1) == Some(&"=") {
-            let rest = toks.get(i + 2).copied().unwrap_or("");
-            s.scales.push(format!("{t} = {rest}"));
-        } else if let Some((a, b)) = t.split_once(':') {
+        // Ratio scales: 1:100.
+        if let Some((a, b)) = t.split_once(':') {
             if a == "1" && b.len() >= 2 && b.chars().all(|c| c.is_ascii_digit()) {
                 s.scales.push(t.to_string());
             }
         }
+    }
+    // Architectural scales, however the words were split: 1/8" = 1'-0",
+    // 1/8"=1'-0", 3/4 " = 1' - 0 ". Work on the text with spaces removed.
+    let joined: String = toks.concat().chars().filter(|c| !c.is_whitespace()).collect::<String>().replace(['\u{201D}', '\u{2033}'], "\"").replace(['\u{2019}', '\u{2032}'], "'");
+    let b = joined.as_bytes();
+    let mut i = 0;
+    while let Some(k) = joined[i..].find("\"=") {
+        let eq = i + k + 1;
+        // Left: digits, '/', digits (and maybe a whole number before).
+        let mut l = eq - 1;
+        while l > 0 && (b[l - 1].is_ascii_digit() || b[l - 1] == b'/' || b[l - 1] == b'-') {
+            l -= 1;
+        }
+        let left = &joined[l..eq - 1];
+        // Right: feet, apostrophe, optional -inches".
+        let mut r = eq + 1;
+        while r < b.len() && (b[r].is_ascii_digit() || matches!(b[r], b'\'' | b'-' | b'"')) && r - eq < 10 {
+            r += 1;
+            if b[r - 1] == b'"' {
+                break; // the inch mark closes it
+            }
+        }
+        let right = &joined[eq + 1..r];
+        if left.contains('/') && right.contains('\'') {
+            s.scales.push(format!("{left}\" = {right}"));
+        }
+        i = eq;
     }
     s
 }
@@ -218,6 +242,9 @@ mod tests {
         assert_eq!(s.callouts, 1);
         assert_eq!(s.area_tags, vec!["850 SF".to_string(), "1,240SF".to_string()]);
         assert_eq!(s.number_tags, vec!["UNIT 101".to_string(), "850".to_string(), "B204".to_string()]);
-        assert_eq!(s.scales, vec!["1/8\" = 1'-0\"".to_string(), "1:100".to_string()]);
+        assert_eq!(s.scales, vec!["1:100".to_string(), "1/8\" = 1'-0\"".to_string()]);
+        // Split differently by the text extraction.
+        let w2: Vec<(String, [f32; 4])> = ["SCALE:", "3/4", "\"", "=", "1'", "-", "0\""].iter().map(|t| (t.to_string(), [0.0; 4])).collect();
+        assert_eq!(scan(&[], &w2).scales, vec!["3/4\" = 1'-0\"".to_string()]);
     }
 }

@@ -62,10 +62,11 @@ jobs:
           Get-Content profile-out/profile.md
           $rows = Import-Csv profile-out/profile.csv
           $a101 = $rows | Where-Object { $_.file -eq "sample-set.pdf" -and $_.sheet -eq "A-101" }
-          Write-Host "A-101: grid bubbles $($a101.grid_bubbles) ($($a101.grid_labels)), callouts $($a101.callouts), area tags $($a101.area_tags), number tags $($a101.number_tags)"
+          Write-Host "A-101: grid bubbles $($a101.grid_bubbles) ($($a101.grid_labels)), callouts $($a101.callouts), area tags $($a101.area_tags), number tags $($a101.number_tags), scales $($a101.scales)"
           if ([int]$a101.grid_bubbles -lt 10) { throw "expected 10 grid bubbles on A-101" }
           if ([int]$a101.area_tags -lt 4) { throw "expected the 4 unit area tags on A-101" }
           if ([int]$a101.render_fit_ms -le 0) { throw "no render timing" }
+          if (-not $a101.scales) { throw "expected the scale note on A-101" }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
