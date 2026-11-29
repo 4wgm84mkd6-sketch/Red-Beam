@@ -284,9 +284,11 @@ impl Drop for Pool {
             }
             self.shared.cv.notify_all();
         }
-        for t in self.threads.drain(..) {
-            let _ = t.join();
-        }
+        // Don't wait: a worker can be inside a long PDFium or OCR call that
+        // can't be interrupted. It stops by itself after that call (it
+        // checks `quit`), and on exit the process ends it. Waiting here kept
+        // closed windows alive, which blocked updates.
+        self.threads.clear();
     }
 }
 

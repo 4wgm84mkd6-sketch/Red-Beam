@@ -172,8 +172,22 @@ pub fn install() -> Result<PathBuf, String> {
                 }
             }
         }
+        // In use (an open Red-Beam window): rename it aside, which Windows
+        // allows for a running program, and copy into its place.
+        if last.is_some() {
+            let aside = dst.with_extension(format!("exe.old-{}", std::process::id()));
+            if std::fs::rename(&dst, &aside).is_ok() {
+                match std::fs::copy(&me, &dst) {
+                    Ok(_) => last = None,
+                    Err(e) => {
+                        let _ = std::fs::rename(&aside, &dst);
+                        last = Some(e);
+                    }
+                }
+            }
+        }
         if let Some(e) = last {
-            return Err(format!("cannot copy Red-Beam to {}: {e}", dst.display()));
+            return Err(format!("cannot copy Red-Beam to {}: {e}\n\nClose every Red-Beam window (check Task Manager for RedBeam.exe) and try again.", dst.display()));
         }
     }
     register(&dst)?;

@@ -165,6 +165,20 @@ pub fn install_and_restart(downloaded: &Path, args: &[String]) -> std::result::R
     Ok(())
 }
 
+/// Delete old copies an update moved aside (RedBeam.exe.old-<pid>) once
+/// nothing runs them any more. Errors are ignored: next time, then.
+pub fn clean_old_copies() {
+    let Ok(me) = std::env::current_exe() else { return };
+    let (Some(dir), Some(stem)) = (me.parent(), me.file_name().map(|n| n.to_string_lossy().into_owned())) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&format!("{stem}.old-")) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// Runs in the downloaded copy: `--finish-update <target> <pid> [args…]`.
 /// Waits for the old app to exit, copies itself over `target` and starts it.
 pub fn finish_update(args: &[std::ffi::OsString]) {
@@ -189,7 +203,7 @@ pub fn finish_update(args: &[std::ffi::OsString]) {
     };
     // Antivirus often scans the old file for a moment after it closes.
     let mut last_err = None;
-    for _ in 0..60 {
+    for _ in 0..20 {
         match std::fs::copy(&me, &target) {
             Ok(_) => {
                 last_err = None;
@@ -201,9 +215,25 @@ pub fn finish_update(args: &[std::ffi::OsString]) {
             }
         }
     }
+    // Still in use (another Red-Beam window, or one still closing): Windows
+    // won't overwrite a running program but does let it be renamed. Move it
+    // aside and put the new one in its place; the old file is deleted the
+    // next time Red-Beam starts.
+    if last_err.is_some() {
+        let aside = target.with_extension(format!("exe.old-{}", std::process::id()));
+        if std::fs::rename(&target, &aside).is_ok() {
+            match std::fs::copy(&me, &target) {
+                Ok(_) => last_err = None,
+                Err(e) => {
+                    let _ = std::fs::rename(&aside, &target);
+                    last_err = Some(e);
+                }
+            }
+        }
+    }
     if let Some(e) = last_err {
         let text = format!(
-            "Red-Beam could not replace\n{}\n\n{e}\n\nThe new version will run from\n{}\nfor now. Moving RedBeam.exe to a folder such as Documents\\Red-Beam usually fixes this.",
+            "Red-Beam could not replace\n{}\n\n{e}\n\nAnother Red-Beam window is probably still open. The new version runs from\n{}\nfor now. To finish: close every Red-Beam window (check Task Manager for RedBeam.exe), start Red-Beam again and click Update, or use Settings \u{2192} Install on this PC.",
             target.display(),
             me.display()
         );

@@ -557,6 +557,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     crash::install();
+    update::clean_old_copies();
     // RedBeam.exe --install / --uninstall [--quiet]: per-user setup.
     let quiet = args.iter().any(|a| a == "--quiet");
     if let Some(cmd) = args.first().and_then(|a| a.to_str()).filter(|a| *a == "--install" || *a == "--uninstall") {
