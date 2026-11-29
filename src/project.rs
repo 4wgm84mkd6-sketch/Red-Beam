@@ -63,6 +63,28 @@ impl Phase {
     }
 }
 
+/// How an issue was sent out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum IssueKind {
+    /// A full compiled set: Bid Set, Permit Set, Construction Set, 100% CD.
+    #[default]
+    Set,
+    /// Changed sheets only, before 100% CD.
+    Delta,
+    /// Changed sheets only, after 100% CD (RFIs, field conditions).
+    Addendum,
+}
+
+impl IssueKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            IssueKind::Set => "Set",
+            IssueKind::Delta => "Delta",
+            IssueKind::Addendum => "Addendum",
+        }
+    }
+}
+
 /// One sheet of an issue: where it is and what it's called.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SheetRef {
@@ -74,6 +96,12 @@ pub struct SheetRef {
     pub number: Option<String>,
     #[serde(default)]
     pub title: Option<String>,
+    /// Number and title set by hand (kept when the issue is read again).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub manual: bool,
+    /// Not a drawing sheet (cover letter, transmittal): left out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip: bool,
 }
 
 impl SheetRef {
@@ -112,6 +140,78 @@ pub struct Issue {
     /// Drawing changes against the issue before (filled in the background).
     #[serde(default)]
     pub report: Option<IssueReport>,
+    /// Set, Delta or Addendum (older projects: a Set, or partial by phase).
+    #[serde(default)]
+    pub kind: IssueKind,
+    /// Delta / addendum number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
+}
+
+impl Issue {
+    /// Only replaces the sheets it contains (deltas, addenda, bulletins,
+    /// ASIs, RFI responses); missing sheets aren't "removed".
+    pub fn partial(&self) -> bool {
+        self.kind != IssueKind::Set || matches!(self.phase, Phase::Bulletin | Phase::Asi | Phase::Addendum | Phase::Rfi)
+    }
+
+    /// The sheets that take part (pages left out excluded).
+    pub fn used(&self) -> impl Iterator<Item = &SheetRef> {
+        self.sheets.iter().filter(|s| !s.skip)
+    }
+
+    /// "Δ12", "Add. 2", or the phase for a set.
+    pub fn short_kind(&self) -> String {
+        match (self.kind, self.number) {
+            (IssueKind::Delta, Some(n)) => format!("\u{0394}{n}"),
+            (IssueKind::Addendum, Some(n)) => format!("Add. {n}"),
+            (IssueKind::Set, _) => self.phase.short().to_string(),
+            (k, None) => k.name().to_string(),
+        }
+    }
+
+    /// Sheet numbers used by more than one page of this issue.
+    pub fn duplicates(&self) -> Vec<String> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut dup: Vec<String> = Vec::new();
+        for s in self.used() {
+            if let Some(n) = s.number.as_deref().map(normalize) {
+                if seen.contains(&n) {
+                    if !dup.contains(&n) {
+                        dup.push(n);
+                    }
+                } else {
+                    seen.push(n);
+                }
+            }
+        }
+        dup
+    }
+
+    /// Pages with no sheet number (and not left out).
+    pub fn unnumbered(&self) -> usize {
+        self.used().filter(|s| s.number.is_none()).count()
+    }
+
+    /// Take freshly read sheets, keeping what was set by hand on the same
+    /// page (file + page).
+    pub fn merge_read(&mut self, fresh: Vec<SheetRef>) {
+        let old = std::mem::take(&mut self.sheets);
+        self.sheets = fresh
+            .into_iter()
+            .map(|mut s| {
+                if let Some(o) = old.iter().find(|o| o.file == s.file && o.page == s.page && (o.manual || o.skip)) {
+                    if o.manual {
+                        s.number = o.number.clone();
+                        s.title = o.title.clone();
+                        s.manual = true;
+                    }
+                    s.skip = o.skip;
+                }
+                s
+            })
+            .collect();
+    }
 }
 
 /// A changed area on a sheet, in page units (1/96 in) of the new sheet.
@@ -271,9 +371,25 @@ impl Project {
     pub fn add_issue(&mut self, folder: &Path, name: &str, date: &str, phase: Phase, files: Vec<PathBuf>) -> u64 {
         self.next_id += 1;
         let files = files.into_iter().map(|f| f.strip_prefix(folder).map(Path::to_path_buf).unwrap_or(f)).collect();
-        self.issues.push(Issue { id: self.next_id, name: name.to_string(), date: date.to_string(), phase, files, sheets: Vec::new(), report: None });
+        self.issues.push(Issue { id: self.next_id, name: name.to_string(), date: date.to_string(), phase, files, sheets: Vec::new(), report: None, kind: IssueKind::Set, number: None });
         self.sort();
         self.next_id
+    }
+
+    /// Add a delta or addendum (or a set) with its number.
+    pub fn add_issue_kind(&mut self, folder: &Path, name: &str, date: &str, phase: Phase, kind: IssueKind, files: Vec<PathBuf>) -> u64 {
+        let number = (kind != IssueKind::Set).then(|| self.next_number(kind));
+        let id = self.add_issue(folder, name, date, phase, files);
+        if let Some(i) = self.issues.iter_mut().find(|i| i.id == id) {
+            i.kind = kind;
+            i.number = number;
+        }
+        id
+    }
+
+    /// The next delta / addendum number.
+    pub fn next_number(&self, kind: IssueKind) -> u32 {
+        self.issues.iter().filter(|i| i.kind == kind).filter_map(|i| i.number).max().unwrap_or(0) + 1
     }
 
     /// Issues oldest first (by date, then the order they were added).
@@ -296,10 +412,10 @@ impl Project {
     /// the sheets it contains: missing ones aren't "removed".
     pub fn register(&self, id: u64) -> Vec<Change> {
         let Some(cur) = self.issue(id) else { return Vec::new() };
-        let partial = matches!(cur.phase, Phase::Bulletin | Phase::Asi | Phase::Addendum | Phase::Rfi);
+        let partial = cur.partial();
         let prev = self.current_set_before(id);
         let mut out = Vec::new();
-        for s in &cur.sheets {
+        for s in cur.used() {
             match prev.iter().find(|p| p.key() == s.key()) {
                 None => out.push(Change::Added(s.clone())),
                 Some(p) if p.title.as_deref().map(str::to_lowercase) != s.title.as_deref().map(str::to_lowercase) && s.title.is_some() => {
@@ -310,7 +426,7 @@ impl Project {
         }
         if !partial {
             for p in &prev {
-                if !cur.sheets.iter().any(|s| s.key() == p.key()) {
+                if !cur.used().any(|s| s.key() == p.key()) {
                     out.push(Change::Removed(p.clone()));
                 }
             }
@@ -352,11 +468,10 @@ impl Project {
             if iss.id == id {
                 break;
             }
-            let partial = matches!(iss.phase, Phase::Bulletin | Phase::Asi | Phase::Addendum | Phase::Rfi);
-            if !partial {
+            if !iss.partial() {
                 set.clear();
             }
-            for s in &iss.sheets {
+            for s in iss.used() {
                 set.retain(|x| x.key() != s.key());
                 set.push(s.clone());
             }
@@ -368,7 +483,7 @@ impl Project {
     /// first: (issue, sheet).
     pub fn history(&self, number: &str) -> Vec<(&Issue, &SheetRef)> {
         let key = normalize(number);
-        self.issues.iter().flat_map(|i| i.sheets.iter().filter(|s| s.number.as_deref().map(normalize) == Some(key.clone())).map(move |s| (i, s))).collect()
+        self.issues.iter().flat_map(|i| i.used().filter(|s| s.number.as_deref().map(normalize) == Some(key.clone())).map(move |s| (i, s))).collect()
     }
 }
 
@@ -422,7 +537,7 @@ mod tests {
     use super::*;
 
     fn sheet(n: &str, t: &str) -> SheetRef {
-        SheetRef { file: "set.pdf".into(), page: 0, number: Some(n.into()), title: Some(t.into()) }
+        SheetRef { file: "set.pdf".into(), page: 0, number: Some(n.into()), title: Some(t.into()), manual: false, skip: false }
     }
 
     #[test]
@@ -472,7 +587,7 @@ mod tests {
     fn matched_pairs_follow_the_current_set() {
         let mut p = Project::new("Job");
         let f = Path::new("C:/job");
-        let sh = |file: &str, page: u32, n: &str, t: &str| SheetRef { file: file.into(), page, number: Some(n.into()), title: Some(t.into()) };
+        let sh = |file: &str, page: u32, n: &str, t: &str| SheetRef { file: file.into(), page, number: Some(n.into()), title: Some(t.into()), manual: false, skip: false };
         let dd = p.add_issue(f, "DD", "2026-01-01", Phase::DD, vec![]);
         let b1 = p.add_issue(f, "Bulletin 1", "2026-02-01", Phase::Bulletin, vec![]);
         let cd = p.add_issue(f, "CD", "2026-03-01", Phase::CD, vec![]);
@@ -485,6 +600,38 @@ mod tests {
         assert_eq!(pairs[0].0.file, PathBuf::from("b1.pdf"));
         assert_eq!(pairs[1].0.file, PathBuf::from("dd.pdf"));
         assert!(p.matched_pairs(dd).is_empty());
+    }
+
+    #[test]
+    fn kinds_numbers_and_manual_sheets() {
+        let mut p = Project::new("Job");
+        let f = Path::new("C:/job");
+        let bid = p.add_issue_kind(f, "Bid Set", "2022-11-10", Phase::Bid, IssueKind::Set, vec![]);
+        let d1 = p.add_issue_kind(f, "Delta 1", "2022-11-28", Phase::Other, IssueKind::Delta, vec![]);
+        let d2 = p.add_issue_kind(f, "Delta 2", "2023-01-25", Phase::Other, IssueKind::Delta, vec![]);
+        let a1 = p.add_issue_kind(f, "Addendum 1", "2024-06-01", Phase::Other, IssueKind::Addendum, vec![]);
+        assert_eq!(p.issue(d2).unwrap().number, Some(2));
+        assert_eq!(p.issue(a1).unwrap().number, Some(1));
+        assert_eq!(p.next_number(IssueKind::Delta), 3);
+        assert!(p.issue(d1).unwrap().partial() && !p.issue(bid).unwrap().partial());
+        assert_eq!(p.issue(d2).unwrap().short_kind(), "\u{0394}2");
+        let sh = |page: u32, n: Option<&str>| SheetRef { file: "d1.pdf".into(), page, number: n.map(String::from), title: None, manual: false, skip: false };
+        // A delta read with an unnumbered cover page and a duplicate.
+        let iss = p.issues.iter_mut().find(|i| i.id == d1).unwrap();
+        iss.sheets = vec![sh(0, None), sh(1, Some("A-101")), sh(2, Some("A-101"))];
+        assert_eq!(iss.unnumbered(), 1);
+        assert_eq!(iss.duplicates(), vec!["A101".to_string()]);
+        // By hand: page 0 is a cover letter, page 2 is really A-102.
+        iss.sheets[0].skip = true;
+        iss.sheets[2].number = Some("A-102".into());
+        iss.sheets[2].manual = true;
+        assert_eq!((iss.unnumbered(), iss.duplicates().len()), (0, 0));
+        // Reading the PDFs again keeps both choices.
+        iss.merge_read(vec![sh(0, None), sh(1, Some("A-101")), sh(2, Some("A-101"))]);
+        assert!(iss.sheets[0].skip);
+        assert_eq!(iss.sheets[2].number.as_deref(), Some("A-102"));
+        // Left-out pages don't count in the register.
+        assert_eq!(p.register(d1).len(), 2);
     }
 
     #[test]

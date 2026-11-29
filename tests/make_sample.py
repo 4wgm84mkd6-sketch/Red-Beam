@@ -145,7 +145,7 @@ def delta(x, y, n, size=30):
             + text(x + size / 2 - 4, y + 6, 14, str(n), True))
 
 
-def build(rev, sheets=None, name=None, shift=(0, 0), extra=None):
+def build(rev, sheets=None, name=None, shift=(0, 0), extra=None, bookmarks=True):
     sheets = sheets or SHEETS
     objs = []
 
@@ -192,7 +192,11 @@ def build(rev, sheets=None, name=None, shift=(0, 0), extra=None):
             links += f" /Next {item_ids[i + 1]} 0 R"
         objs[iid - 1] = (f"<< /Title ({num} - {title}) /Parent {outline_root} 0 R{links} "
                          f"/Dest [{page_ids[i]} 0 R /Fit] >>").encode()
-    objs[catalog - 1] = f"<< /Type /Catalog /Pages {pages_id} 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>".encode()
+    if bookmarks:
+        objs[catalog - 1] = f"<< /Type /Catalog /Pages {pages_id} 0 R /Outlines {outline_root} 0 R /PageMode /UseOutlines >>".encode()
+    else:
+        # Sheets sent one per file usually carry no bookmarks.
+        objs[catalog - 1] = f"<< /Type /Catalog /Pages {pages_id} 0 R >>".encode()
 
     out = bytearray(b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
@@ -205,7 +209,10 @@ def build(rev, sheets=None, name=None, shift=(0, 0), extra=None):
         out += f"{o:010d} 00000 n \n".encode()
     out += f"trailer\n<< /Size {len(objs) + 1} /Root {catalog} 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode()
     name = name or ("sample-set.pdf" if rev == 2 else "sample-set-rev1.pdf")
-    open(__file__.rsplit("/", 1)[0] + "/" + name, "wb").write(out)
+    path = __file__.rsplit("/", 1)[0] + "/" + name
+    import os
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "wb").write(out)
     print(f"wrote {name}: {len(sheets)} sheets, {len(out)} bytes")
 
 
@@ -217,6 +224,11 @@ for r in (2, 1):
 build(2, None, "sample-cd.pdf", extra={
     "S-201": cloud(470, 150, 860, 255) + delta(866, 256, 2) + cloud(1200, 1300, 1400, 1420) + delta(1406, 1421, 2),
 })
+# A delta sent as separate one-sheet PDFs (no bookmarks): the sheet number
+# comes from the file name; the transmittal page has none.
+build(2, [("A-101", "FIRST FLOOR PLAN")], "sample-delta/A-101 First Floor Plan.pdf", bookmarks=False)
+build(2, [("A-102", "SECOND FLOOR PLAN")], "sample-delta/A-102.pdf", bookmarks=False)
+build(2, [("", "TRANSMITTAL")], "sample-delta/transmittal.pdf", bookmarks=False)
 # Plotted 30 pt right and 20 pt lower, to test automatic alignment.
 build(2, [("A-101", "FIRST FLOOR PLAN - REVISED"), ("A-102", "SECOND FLOOR PLAN")], "sample-bulletin.pdf", (30, -20))
 

@@ -175,6 +175,10 @@ pub enum MenuKind {
     IssuePhase,
     /// Which issue an issue's cost of change is measured from.
     CostBase(u64),
+    /// Set, Delta or Addendum, for the issue being added.
+    IssueType,
+    /// A page of an issue: open, assign a number, leave out.
+    SheetMenu(u64, usize),
     /// Right-click on a measurement: maybe on one of its points
     /// (ring 0 = outline, ring k = cut-out k-1) or inside a cut-out.
     Context { id: u64, vertex: Option<(usize, usize)>, hole: Option<usize> },
@@ -222,6 +226,8 @@ pub enum PromptFor {
     Due { id: u64 },
     /// RFI / ASI number of markup `id`.
     RefNo { id: u64 },
+    /// Sheet number and title for page `index` of issue `issue`.
+    AssignSheet { issue: u64, index: usize },
     IssueName,
     IssueDate,
 }
@@ -811,6 +817,12 @@ impl App {
         if let MenuKind::CostBase(id) = kind {
             return self.cost_base_items(id);
         }
+        if kind == MenuKind::IssueType {
+            return self.issue_type_items();
+        }
+        if let MenuKind::SheetMenu(id, k) = kind {
+            return self.sheet_menu_items(id, k);
+        }
         if kind == MenuKind::MoreTools {
             return vec![
                 item(CMD_MORE, "Rectangle area: two corners\tR", self.tool == Tool::RectArea),
@@ -958,6 +970,8 @@ impl App {
             | MenuKind::AddIssue
             | MenuKind::IssuePhase
             | MenuKind::CostBase(_)
+            | MenuKind::IssueType
+            | MenuKind::SheetMenu(..)
             | MenuKind::Symbol => {
                 Vec::new()
             }
@@ -1093,6 +1107,14 @@ impl App {
             self.cost_base_result(id, cmd);
             return;
         }
+        if kind == MenuKind::IssueType {
+            self.issue_type_result(cmd);
+            return;
+        }
+        if let MenuKind::SheetMenu(id, k) = kind {
+            self.sheet_menu_result(id, k, cmd);
+            return;
+        }
         if kind == MenuKind::MoreTools {
             let (tool, hint) = match cmd {
                 CMD_MORE => (Tool::RectArea, "Rectangle area: click two opposite corners"),
@@ -1195,6 +1217,8 @@ impl App {
             | MenuKind::AddIssue
             | MenuKind::IssuePhase
             | MenuKind::CostBase(_)
+            | MenuKind::IssueType
+            | MenuKind::SheetMenu(..)
             | MenuKind::Symbol => {}
         }
         self.invalidate();
@@ -2347,6 +2371,14 @@ impl App {
             PromptFor::IssueName => self.issue_named(p.text.clone()),
             PromptFor::ProjectSearch => self.project_search(p.text.clone()),
             PromptFor::RefNo { id } => self.set_refno(id, &p.text),
+            PromptFor::AssignSheet { issue, index } => {
+                if !self.assign_sheet(issue, index, &p.text) {
+                    self.prompt = Some(Prompt {
+                        hint: "Start with the sheet number, e.g. \u{201C}A-101 First Floor Plan\u{201D}".into(),
+                        ..p
+                    });
+                }
+            }
             PromptFor::Due { id } => {
                 if !self.set_due(id, &p.text) {
                     self.prompt = Some(Prompt {

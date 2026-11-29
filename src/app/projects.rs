@@ -13,13 +13,18 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use super::tools::{item, sep, MenuItem, MenuKind, Prompt, PromptFor};
 use super::{App, ACCENT, BTN_BG, TEXT, TEXT_DIM, WM_APP_BG};
-use crate::project::{guess_phase, parse_date, today, Change, Phase, Project, SheetRef};
+use crate::project::{guess_phase, parse_date, today, Change, IssueKind, Phase, Project, SheetRef};
 use crate::settings::same_path;
 use crate::view::RectF;
 
 const CMD_ADD_FILES: usize = 100;
 const CMD_ADD_FOLDER: usize = 101;
 const CMD_PHASE: usize = 200;
+const CMD_KIND: usize = 250;
+const CMD_SHEET_OPEN: usize = 260;
+const CMD_SHEET_ASSIGN: usize = 261;
+const CMD_SHEET_DETECTED: usize = 262;
+const CMD_SHEET_SKIP: usize = 263;
 
 /// Sheets read from one issue's PDFs: (project file, issue, result).
 pub type ReadResult = (PathBuf, u64, Result<Vec<SheetRef>, String>);
@@ -46,6 +51,8 @@ pub struct OpenProject {
     pub show_same: bool,
     /// Issues whose sheets are being read.
     pub reading: Vec<u64>,
+    /// Issue whose page-by-page sheet list is shown.
+    pub sheet_list: Option<u64>,
     /// Issue reports being made.
     pub running: std::collections::HashMap<u64, super::report::Running>,
     /// Report thumbnails per (issue, sheet key).
@@ -73,6 +80,7 @@ pub struct IssueDraft {
     pub files: Vec<PathBuf>,
     pub name: String,
     pub phase: Phase,
+    pub kind: IssueKind,
 }
 
 /// Something clickable in the Project tab.
@@ -94,6 +102,12 @@ pub enum PRow {
     Issue(u64),
     Reread(u64),
     RemoveIssue(u64),
+    /// Show / hide the issue's page-by-page sheet list.
+    SheetsToggle(u64),
+    /// Pages without a number or with a duplicate: click to fix.
+    SheetWarn(u64, String),
+    /// Page `n` of the issue (index into its sheets).
+    IssueSheet(u64, usize),
     Summary(String),
     Sheet(Change),
     ToggleSame(usize),
@@ -166,12 +180,40 @@ impl App {
             if p.expanded != Some(iss.id) {
                 continue;
             }
-            let bw = 92.0 * s;
+            let bw = 96.0 * s;
             rows.push((PRow::Reread(iss.id), RectF::new(c.l + 24.0 * s, y, c.l + 24.0 * s + bw, y + 24.0 * s)));
-            rows.push((PRow::RemoveIssue(iss.id), RectF::new(c.l + 30.0 * s + bw, y, c.l + 30.0 * s + 2.0 * bw, y + 24.0 * s)));
+            rows.push((PRow::SheetsToggle(iss.id), RectF::new(c.l + 30.0 * s + bw, y, c.l + 30.0 * s + 2.0 * bw, y + 24.0 * s)));
+            rows.push((PRow::RemoveIssue(iss.id), RectF::new(c.l + 36.0 * s + 2.0 * bw, y, c.l + 36.0 * s + 3.0 * bw, y + 24.0 * s)));
             y += 30.0 * s;
             if p.reading.contains(&iss.id) {
                 continue;
+            }
+            // Pages that need a sheet number (or share one): fix before trusting the log.
+            let (un, dups) = (iss.unnumbered(), iss.duplicates());
+            if un + dups.len() > 0 {
+                let mut parts = Vec::new();
+                if un > 0 {
+                    parts.push(format!("{un} page{} without a sheet number", if un == 1 { "" } else { "s" }));
+                }
+                if !dups.is_empty() {
+                    parts.push(format!("{} used twice", dups.join(", ")));
+                }
+                rows.push((PRow::SheetWarn(iss.id, format!("\u{26A0} {}  \u{2014}  click to fix", parts.join("; "))), RectF::new(c.l + 20.0 * s, y, c.r - 8.0 * s, y + 22.0 * s)));
+                y += 26.0 * s;
+            }
+            if p.sheet_list == Some(iss.id) {
+                // Problem pages first, then in order.
+                let mut order: Vec<usize> = (0..iss.sheets.len()).collect();
+                order.sort_by_key(|&k| {
+                    let sh = &iss.sheets[k];
+                    let bad = !sh.skip && (sh.number.is_none() || sh.number.as_deref().is_some_and(|n| dups.contains(&crate::sheets::normalize(n))));
+                    (!bad, k)
+                });
+                for k in order {
+                    rows.push((PRow::IssueSheet(iss.id, k), RectF::new(c.l + 20.0 * s, y, c.r - 8.0 * s, y + 24.0 * s)));
+                    y += 26.0 * s;
+                }
+                y += 6.0 * s;
             }
             let reg = p.data.register(iss.id);
             let count = |f: fn(&Change) -> bool| reg.iter().filter(|c| f(c)).count();
@@ -354,12 +396,39 @@ impl App {
                     let sheets = if p.reading.contains(id) {
                         "reading sheets\u{2026}".to_string()
                     } else {
-                        format!("{} sheets", iss.sheets.len())
+                        let fix = iss.unnumbered() + iss.duplicates().len();
+                        format!("{} sheets{}", iss.used().count(), if fix > 0 { format!("  \u{26A0} {fix} to fix") } else { String::new() })
                     };
-                    let sub = format!("{}  \u{00B7}  {}  \u{00B7}  {sheets}", iss.phase.short(), iss.date);
+                    let sub = format!("{}  \u{00B7}  {}  \u{00B7}  {sheets}", iss.short_kind(), iss.date);
                     self.text(&sub, &self.fonts.small, &RectF::new(r.l + 26.0 * s, r.t + 23.0 * s, r.r - 8.0 * s, r.b - 2.0 * s), TEXT_DIM);
                 }
                 PRow::Summary(t) => self.text(t, &self.fonts.small, r, TEXT_DIM),
+                PRow::SheetsToggle(id) => {
+                    let open = self.project.as_ref().is_some_and(|p| p.sheet_list == Some(*id));
+                    self.fill(r, if hover(r) || open { ACCENT } else { BTN_BG }, 1.0);
+                    self.text(if open { "Hide sheets" } else { "Sheets\u{2026}" }, &self.fonts.ui_center, r, TEXT);
+                }
+                PRow::SheetWarn(_, t) => self.text(t, &self.fonts.small, r, if hover(r) { TEXT } else { 0xf0a050 }),
+                PRow::IssueSheet(id, k) => {
+                    let Some(iss) = self.project.as_ref().and_then(|p| p.data.issue(*id)) else { continue };
+                    let Some(sh) = iss.sheets.get(*k) else { continue };
+                    if hover(r) {
+                        self.fill(r, 0x33373d, 1.0);
+                    }
+                    let dup = sh.number.as_deref().is_some_and(|n| iss.duplicates().contains(&crate::sheets::normalize(n)));
+                    let (label, color) = if sh.skip {
+                        ("left out (not a drawing sheet)".to_string(), TEXT_DIM)
+                    } else {
+                        match (&sh.number, &sh.title) {
+                            (None, _) => ("\u{26A0} no sheet number".to_string(), 0xf0a050),
+                            (Some(n), t) => (format!("{n}  {}{}", t.clone().unwrap_or_default(), if dup { "   \u{26A0} used twice" } else { "" }), if dup { 0xf0a050 } else { TEXT }),
+                        }
+                    };
+                    let tag = if sh.manual { "  \u{270E}" } else { "" };
+                    self.text(&format!("{label}{tag}"), &self.fonts.small, &RectF::new(r.l + 6.0 * s, r.t + 4.0 * s, r.r - 110.0 * s, r.b), color);
+                    let file = sh.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                    self.text(&format!("{file} p{}", sh.page + 1), &self.fonts.small, &RectF::new(r.r - 108.0 * s, r.t + 4.0 * s, r.r - 4.0 * s, r.b), TEXT_DIM);
+                }
                 PRow::Sheet(ch) => {
                     if hover(r) {
                         self.fill(r, 0x33373d, 1.0);
@@ -512,6 +581,13 @@ impl App {
                 self.status = Some("Issue removed from the project (its PDFs are untouched).".into());
             }
             PRow::Summary(_) | PRow::ReportHeader(_) => {}
+            PRow::SheetsToggle(id) | PRow::SheetWarn(id, _) => {
+                if let Some(p) = self.project.as_mut() {
+                    let show = !matches!(row, PRow::SheetsToggle(_)) || p.sheet_list != Some(id);
+                    p.sheet_list = show.then_some(id);
+                }
+            }
+            PRow::IssueSheet(id, k) => self.pending_menu = Some(MenuKind::SheetMenu(id, k)),
             PRow::ReportSheet(id, n) => self.open_report_change(id, n, 0),
             PRow::ReportChip(id, n, k) => self.open_report_change(id, n, k),
             PRow::ExportReport(id) => self.pending_export = Some(super::tools::ExportKind::IssueReport(id)),
@@ -535,7 +611,7 @@ impl App {
     }
 
     /// Open the PDF a sheet lives in, at that sheet.
-    fn open_project_sheet(&mut self, sh: &SheetRef) {
+    pub(super) fn open_project_sheet(&mut self, sh: &SheetRef) {
         let Some(folder) = self.project.as_ref().map(|p| p.folder()) else { return };
         let path = folder.join(&sh.file);
         if !path.exists() {
@@ -607,6 +683,7 @@ impl App {
             expanded,
             show_same: false,
             reading: Vec::new(),
+            sheet_list: None,
             running: Default::default(),
             thumbs: Default::default(),
             cost_base: Default::default(),
@@ -658,14 +735,41 @@ impl App {
             .and_then(|p| p.file_stem())
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let n = files.len();
-        self.issue_draft = Some(IssueDraft { files, name: name.clone(), phase: Phase::default() });
-        self.prompt = Some(Prompt {
-            title: "Issue name".into(),
-            hint: format!("{n} PDF{} \u{2014} e.g. \u{201C}DD Set\u{201D}, \u{201C}100% CD\u{201D}, \u{201C}Bulletin 4\u{201D}", if n == 1 { "" } else { "s" }),
-            text: name,
-            purpose: PromptFor::IssueName,
-        });
+        self.issue_draft = Some(IssueDraft { files, name, phase: Phase::default(), kind: IssueKind::Set });
+        // First: a full set, a delta or an addendum.
+        self.pending_menu = Some(MenuKind::IssueType);
+        self.invalidate();
+    }
+
+    pub(super) fn issue_type_items(&self) -> Vec<MenuItem> {
+        let Some(p) = &self.project else { return Vec::new() };
+        vec![
+            item(CMD_KIND, "Set \u{2014} a full compiled set (Bid, Permit, Construction, 100% CD\u{2026})", false),
+            item(CMD_KIND + 1, format!("Delta {} \u{2014} changed sheets, before 100% CD", p.data.next_number(IssueKind::Delta)), false),
+            item(CMD_KIND + 2, format!("Addendum {} \u{2014} changed sheets, after 100% CD (RFIs, field)", p.data.next_number(IssueKind::Addendum)), false),
+        ]
+    }
+
+    pub(super) fn issue_type_result(&mut self, cmd: usize) {
+        let kind = match cmd {
+            CMD_KIND => IssueKind::Set,
+            c if c == CMD_KIND + 1 => IssueKind::Delta,
+            c if c == CMD_KIND + 2 => IssueKind::Addendum,
+            _ => {
+                self.issue_draft = None;
+                return;
+            }
+        };
+        let Some(next) = self.project.as_ref().map(|p| p.data.next_number(kind)) else { return };
+        let Some(d) = self.issue_draft.as_mut() else { return };
+        d.kind = kind;
+        let n = d.files.len();
+        let (text, hint) = match kind {
+            IssueKind::Set => (d.name.clone(), format!("{n} PDF{} \u{2014} e.g. \u{201C}Bid Set\u{201D}, \u{201C}Permit Set\u{201D}, \u{201C}Construction Set\u{201D}", if n == 1 { "" } else { "s" })),
+            IssueKind::Delta => (format!("Delta {next}"), "Add what it's for if you like, e.g. \u{201C}Delta 12 \u{2013} HUD Responses\u{201D}".into()),
+            IssueKind::Addendum => (format!("Addendum {next}"), "Add what it's for if you like, e.g. \u{201C}Addendum 2 \u{2013} RFI 5, 7\u{201D}".into()),
+        };
+        self.prompt = Some(Prompt { title: "Issue name".into(), hint, text, purpose: PromptFor::IssueName });
         self.invalidate();
     }
 
@@ -675,8 +779,101 @@ impl App {
         if !name.is_empty() {
             d.name = name.to_string();
         }
-        d.phase = guess_phase(&d.name);
-        self.pending_menu = Some(MenuKind::IssuePhase);
+        if d.kind == IssueKind::Set {
+            d.phase = guess_phase(&d.name);
+            self.pending_menu = Some(MenuKind::IssuePhase);
+        } else {
+            d.phase = Phase::Other;
+            self.ask_issue_date();
+        }
+    }
+
+    fn ask_issue_date(&mut self) {
+        self.prompt = Some(Prompt {
+            title: "Issue date".into(),
+            hint: "The date on the set (YYYY-MM-DD or MM/DD/YYYY)".into(),
+            text: today(),
+            purpose: PromptFor::IssueDate,
+        });
+        self.invalidate();
+    }
+
+    // ------------------------------------------------- sheet assignment
+
+    pub(super) fn sheet_menu_items(&self, id: u64, k: usize) -> Vec<MenuItem> {
+        let Some(sh) = self.project.as_ref().and_then(|p| p.data.issue(id)).and_then(|i| i.sheets.get(k)) else { return Vec::new() };
+        let mut v = vec![
+            item(CMD_SHEET_OPEN, "Open this page", false),
+            item(CMD_SHEET_ASSIGN, if sh.number.is_some() { "Change sheet number and title\u{2026}" } else { "Assign a sheet number\u{2026}" }, false),
+        ];
+        if sh.manual {
+            v.push(item(CMD_SHEET_DETECTED, "Use the number read from the PDF", false));
+        }
+        v.push(sep());
+        v.push(item(CMD_SHEET_SKIP, "Leave out \u{2014} not a drawing sheet (cover letter, transmittal)", sh.skip));
+        v
+    }
+
+    pub(super) fn sheet_menu_result(&mut self, id: u64, k: usize, cmd: usize) {
+        let Some(p) = self.project.as_ref() else { return };
+        let folder = p.folder();
+        let Some(sh) = p.data.issue(id).and_then(|i| i.sheets.get(k)).cloned() else { return };
+        match cmd {
+            CMD_SHEET_OPEN => self.open_project_sheet(&sh),
+            CMD_SHEET_ASSIGN => {
+                let cur = match (&sh.number, &sh.title) {
+                    (Some(n), Some(t)) => format!("{n} {t}"),
+                    (Some(n), None) => n.clone(),
+                    _ => String::new(),
+                };
+                let file = sh.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                self.prompt = Some(Prompt {
+                    title: format!("Sheet number for {file} page {}", sh.page + 1),
+                    hint: "Number, then title, e.g. \u{201C}A-101 First Floor Plan\u{201D}".into(),
+                    text: cur,
+                    purpose: PromptFor::AssignSheet { issue: id, index: k },
+                });
+                // Show the page while you type its number.
+                let path = folder.join(&sh.file);
+                if path.exists() && !self.doc.as_ref().is_some_and(|d| same_path(&d.path, &path) && d.current == sh.page) {
+                    self.open_project_sheet(&sh);
+                }
+            }
+            CMD_SHEET_DETECTED => {
+                self.change_sheet(id, k, |s| s.manual = false);
+                self.read_issue_sheets(id);
+            }
+            CMD_SHEET_SKIP => self.change_sheet(id, k, |s| s.skip = !s.skip),
+            _ => {}
+        }
+        self.invalidate();
+    }
+
+    /// The typed "A-101 First Floor Plan": false (ask again) if it doesn't
+    /// start with a sheet number.
+    pub(super) fn assign_sheet(&mut self, id: u64, k: usize, text: &str) -> bool {
+        let n = crate::sheets::parse_label(text);
+        let Some(number) = n.number else { return false };
+        self.change_sheet(id, k, |s| {
+            s.number = Some(number);
+            s.title = n.title;
+            s.manual = true;
+            s.skip = false;
+        });
+        true
+    }
+
+    /// Change one page of an issue by hand; the reports from this issue
+    /// on are made again.
+    fn change_sheet(&mut self, id: u64, k: usize, f: impl FnOnce(&mut SheetRef)) {
+        let Some(p) = self.project.as_mut() else { return };
+        let Some(iss) = p.data.issues.iter_mut().find(|i| i.id == id) else { return };
+        let Some(sh) = iss.sheets.get_mut(k) else { return };
+        f(sh);
+        let date = iss.date.clone();
+        self.invalidate_reports_after(&date);
+        self.save_project();
+        self.refresh_reports();
     }
 
     pub(super) fn phase_items(&self) -> Vec<MenuItem> {
@@ -694,28 +891,22 @@ impl App {
         if let Some(d) = self.issue_draft.as_mut() {
             d.phase = phase;
         }
-        self.prompt = Some(Prompt {
-            title: "Issue date".into(),
-            hint: "The date on the set (YYYY-MM-DD or MM/DD/YYYY)".into(),
-            text: today(),
-            purpose: PromptFor::IssueDate,
-        });
-        self.invalidate();
+        self.ask_issue_date();
     }
 
     /// Returns false (and re-asks) if the date can't be read.
     pub(super) fn issue_dated(&mut self, text: String) -> bool {
         let Some(date) = parse_date(&text) else { return false };
         let Some(d) = self.issue_draft.take() else { return true };
-        self.add_issue_now(d.name, date, d.phase, d.files);
+        self.add_issue_now(d.name, date, d.phase, d.kind, d.files);
         true
     }
 
     /// Add an issue and start reading its sheets.
-    pub(super) fn add_issue_now(&mut self, name: String, date: String, phase: Phase, files: Vec<PathBuf>) -> Option<u64> {
+    pub(super) fn add_issue_now(&mut self, name: String, date: String, phase: Phase, kind: IssueKind, files: Vec<PathBuf>) -> Option<u64> {
         let p = self.project.as_mut()?;
         let folder = p.folder();
-        let id = p.data.add_issue(&folder, &name, &date, phase, files);
+        let id = p.data.add_issue_kind(&folder, &name, &date, phase, kind, files);
         p.expanded = Some(id);
         self.save_project();
         self.read_issue_sheets(id);
@@ -757,7 +948,8 @@ impl App {
                     let n = sheets.len();
                     let mut date = None;
                     if let Some(iss) = p.data.issues.iter_mut().find(|i| i.id == id) {
-                        iss.sheets = sheets;
+                        // Keep pages numbered or left out by hand.
+                        iss.merge_read(sheets);
                         date = Some(iss.date.clone());
                         self.status = Some(format!("{}: {n} sheets read", iss.name));
                     }
@@ -785,7 +977,18 @@ fn read_sheets(folder: &Path, files: &[PathBuf]) -> Result<Vec<SheetRef>, String
     let mut out = Vec::new();
     for f in files {
         let names = crate::pdfium::sheet_names(&folder.join(f)).map_err(|e| format!("{}: {e}", f.display()))?;
-        out.extend(names.into_iter().enumerate().map(|(i, n)| SheetRef { file: f.clone(), page: i as u32, number: n.number, title: n.title }));
+        // A one-sheet PDF is usually named after its sheet ("A-101 Floor Plan.pdf").
+        let single = names.len() == 1;
+        let from_name = f.file_stem().map(|s| crate::sheets::parse_label(&s.to_string_lossy().replace('_', " "))).filter(|n| single && n.number.is_some()).unwrap_or_default();
+        out.extend(names.into_iter().enumerate().map(|(i, (label, guess))| SheetRef {
+            file: f.clone(),
+            page: i as u32,
+            // Bookmarks first, then the file name, then the title block.
+            number: label.number.clone().or(from_name.number.clone()).or(guess),
+            title: label.title.or(from_name.title.clone()),
+            manual: false,
+            skip: false,
+        }));
     }
     Ok(out)
 }

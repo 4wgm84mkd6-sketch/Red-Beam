@@ -896,7 +896,9 @@ pub fn read_annots(path: &Path) -> Result<Vec<crate::import::RawAnnot>, String> 
 
 /// Number and title of every sheet in a PDF: from its bookmarks / page
 /// labels, else the largest sheet number in the title block.
-pub fn sheet_names(path: &Path) -> Result<Vec<crate::sheets::SheetName>, String> {
+/// Per page: the name from bookmarks / page labels, and the number guessed
+/// from the title block (only looked for when the label has none).
+pub fn sheet_names(path: &Path) -> Result<Vec<(crate::sheets::SheetName, Option<String>)>, String> {
     let (mut doc, sizes) = Document::open(path)?;
     let labels = doc.labels(sizes.len());
     let cancel = AtomicBool::new(false);
@@ -904,13 +906,9 @@ pub fn sheet_names(path: &Path) -> Result<Vec<crate::sheets::SheetName>, String>
         .iter()
         .enumerate()
         .map(|(i, sz)| {
-            let mut n = labels.get(i).map(|l| crate::sheets::parse_label(l)).unwrap_or_default();
-            if n.number.is_none() {
-                if let Ok(Some(words)) = doc.words(i as u32, *sz, &cancel) {
-                    n.number = crate::sheets::guess_number(&words, *sz);
-                }
-            }
-            n
+            let n = labels.get(i).map(|l| crate::sheets::parse_label(l)).unwrap_or_default();
+            let guess = if n.number.is_none() { doc.words(i as u32, *sz, &cancel).ok().flatten().and_then(|w| crate::sheets::guess_number(&w, *sz)) } else { None };
+            (n, guess)
         })
         .collect())
 }

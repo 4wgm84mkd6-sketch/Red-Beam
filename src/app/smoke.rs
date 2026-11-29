@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 34] = [
+const STEPS: [&str; 36] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -53,6 +53,8 @@ const STEPS: [&str; 34] = [
     "32-history-first",
     "33-cost-of-change",
     "34-comment-tracking",
+    "35-delta-sheets",
+    "36-assign-sheet",
 ];
 
 pub struct Smoke {
@@ -228,6 +230,33 @@ impl App {
                 sm.note(format!("search result opened: {sheet}, selected {sel:?}"));
                 if !sel.as_ref().is_some_and(|s| s.1.as_deref() == Some("RFI-012")) {
                     sm.note("ERROR: the search result did not open its comment");
+                }
+            }
+        }
+        if step == "35-delta-sheets" || step == "36-assign-sheet" {
+            let d = self.project.as_ref().and_then(|p| p.data.issues.iter().find(|i| i.kind == crate::project::IssueKind::Delta)).cloned();
+            let note = match &d {
+                Some(i) => format!(
+                    "{step}: {} [{}], pages: {}; unnumbered {}, duplicates {:?}",
+                    i.name,
+                    i.short_kind(),
+                    i.sheets.iter().map(|s| format!("{}={}{}", s.file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default(), s.number.clone().unwrap_or("?".into()), if s.manual { " (by hand)" } else { "" })).collect::<Vec<_>>().join(", "),
+                    i.unnumbered(),
+                    i.duplicates()
+                ),
+                None => "ERROR: the delta was not added".into(),
+            };
+            let ok = d.as_ref().is_some_and(|i| {
+                let num = |f: &str| i.sheets.iter().find(|s| s.file.to_string_lossy().ends_with(f)).and_then(|s| s.number.clone());
+                i.number == Some(1)
+                    && num("A-101 First Floor Plan.pdf").as_deref() == Some("A-101")
+                    && num("A-102.pdf").as_deref() == Some("A-102")
+                    && if step == "35-delta-sheets" { i.unnumbered() == 1 } else { num("transmittal.pdf").as_deref() == Some("G-002") && i.unnumbered() == 0 }
+            });
+            if let Some(sm) = self.smoke.as_mut() {
+                sm.note(note);
+                if !ok {
+                    sm.note(format!("ERROR: {step} is not as expected"));
                 }
             }
         }
@@ -734,7 +763,7 @@ impl App {
                         }
                         continue;
                     }
-                    self.add_issue_now(name.into(), date.into(), crate::project::guess_phase(name), vec![f]);
+                    self.add_issue_now(name.into(), date.into(), crate::project::guess_phase(name), crate::project::IssueKind::Set, vec![f]);
                 }
                 // Show the CD set's register and report (all are logged).
                 let cd = self.project.as_ref().and_then(|p| p.data.issues.last()).map(|i| i.id);
@@ -854,6 +883,43 @@ impl App {
                 if let Some(h) = first {
                     self.open_hit(&h);
                 }
+            }
+            "35-delta-sheets" => {
+                // A delta sent as separate one-sheet PDFs, with a transmittal.
+                let Some((pdf, folder)) = self.smoke.as_ref().map(|s| s.pdf.clone()).zip(self.project.as_ref().map(|p| p.folder())) else { return };
+                let src = pdf.with_file_name("sample-delta");
+                let dst = folder.join("Delta 1");
+                let _ = std::fs::create_dir_all(&dst);
+                let mut files = Vec::new();
+                for f in ["A-101 First Floor Plan.pdf", "A-102.pdf", "transmittal.pdf"] {
+                    if std::fs::copy(src.join(f), dst.join(f)).is_ok() {
+                        files.push(dst.join(f));
+                    }
+                }
+                let id = self.add_issue_now("Delta 1 \u{2013} HUD Responses".into(), "2026-10-01".into(), crate::project::Phase::Other, crate::project::IssueKind::Delta, files);
+                if let Some(p) = self.project.as_mut() {
+                    p.expanded = id;
+                    p.sheet_list = id;
+                }
+            }
+            "36-assign-sheet" => {
+                // Number the transmittal by hand, then read the PDFs again:
+                // the hand-set number must survive.
+                let Some((id, k)) = self.project.as_ref().and_then(|p| {
+                    let iss = p.data.issues.iter().find(|i| i.kind == crate::project::IssueKind::Delta)?;
+                    Some((iss.id, iss.sheets.iter().position(|s| s.number.is_none())?))
+                }) else {
+                    if let Some(sm) = self.smoke.as_mut() {
+                        sm.note("ERROR: no unnumbered page in the delta");
+                    }
+                    return;
+                };
+                if !self.assign_sheet(id, k, "G-002 Transmittal") {
+                    if let Some(sm) = self.smoke.as_mut() {
+                        sm.note("ERROR: assigning a sheet number was refused");
+                    }
+                }
+                self.read_issue_sheets(id);
             }
             "29-report-jump" => {
                 // Click the first changed sheet of the CD set's report.

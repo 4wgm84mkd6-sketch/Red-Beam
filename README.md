@@ -256,6 +256,12 @@ A project keeps every issue of a job's drawings in one place: the DD set, the 10
 
 1. In the **Project** tab, click **New project…** and choose the job's folder. Give it a name. The project is saved there as `<name>.redbeam-project.json` (a small text file). **Open project…** opens one, and the tab offers to reopen the last project.
 2. When an issue arrives, click **Add issue…** and choose its PDFs (or a folder of PDFs). Then type its name ("Bulletin 4"), pick its phase (Concept, SD, DD, CD, Permit, Bid, Bulletin, ASI, Addendum, RFI response, Other; Red-Beam guesses it from the name) and enter the date on the set.
+   First choose what kind of issue it is:
+   * **Set:** a full compiled set (Bid Set, Permit Set, Construction Set, 100% CD).
+   * **Delta n:** only the changed sheets, before 100% CD.
+   * **Addendum n:** only the changed sheets, after 100% CD (RFIs, field conditions).
+
+   Deltas and addenda are numbered automatically. Like bulletins and ASIs, they only replace the sheets they contain. Sets can be one combined PDF or a folder of one-sheet PDFs.
 3. Red-Beam reads every sheet's number and title in the background. It uses the bookmarks or page labels, or the title block when there are none, and lines sheets up across issues by sheet number.
 4. Click an issue to see its **sheet register** compared with the issue before:
    * **+** added
@@ -306,6 +312,20 @@ Carried items are saved in the new PDF's own takeoff file (the PDFs are never to
 **Sheet history.** Press **Ctrl+H** (or **This sheet's history…** in the Project tab) on any sheet of the project to show its timeline along the bottom of the drawing: one card per issue that contains the sheet, with the issue's name, phase, date and how many changes it brought. The strip scrolls sideways with the mouse wheel or by dragging. Click a card, or press **Ctrl+Shift+← / →**, to step through the versions. Each version opens with the one before it overlaid and its changes highlighted, at the same zoom and position, so you can watch a detail evolve from DD to the last bulletin. The first version shows on its own. **Ctrl+H** or **×** hides the strip.
 
 The report is saved in the project file, so it is there next time without comparing again. Adding an issue between two others, re-reading one or removing one redoes the reports after it.
+
+**Assigning sheet numbers.** Every page has to land on the right sheet number for the register, reports and history to be right. Red-Beam looks for the number in three places, in order:
+
+1. the bookmarks or page labels
+2. for a one-sheet PDF, the file name ("A-101 First Floor Plan.pdf")
+3. the title block
+
+An issue with pages that have no number, or with two pages sharing a number, shows a warning ("⚠ 1 page without a sheet number — click to fix"). **Sheets…** lists every page of the issue, problem pages first. Click a page to:
+* open it
+* **Assign a sheet number…** (type e.g. "A-101 First Floor Plan" while the page is on screen)
+* go back to the number read from the PDF
+* **Leave out** a page that isn't a drawing sheet (cover letter, transmittal)
+
+Numbers set by hand (marked ✎) are kept when the issue is read again, and the reports from that issue on are redone.
 
 Files inside the project folder are stored relative to it, so the whole folder can be moved or shared. The PDFs themselves are never changed.
 
