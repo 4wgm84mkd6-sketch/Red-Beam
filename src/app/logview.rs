@@ -355,15 +355,16 @@ impl App {
             }
             // First version, or not in this issue: the sheet on its own.
             (_, _) => {
-                if self.cmp.is_some() {
-                    self.end_compare();
-                }
                 self.report_jump = None;
                 if self.doc.as_ref().is_some_and(|d| crate::settings::same_path(&d.path, &path)) {
                     self.go_to_page(sheet.page as i64);
                 } else {
                     open_here(self);
                     self.open(path);
+                }
+                // After the switch: a tab brought back may carry an old compare.
+                if self.cmp.is_some() {
+                    self.end_compare();
                 }
                 self.status = Some(if in_this {
                     format!("{number} as first issued in {name}")
