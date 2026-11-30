@@ -1582,7 +1582,6 @@ impl App {
                         self.update_jobs(true);
                         self.invalidate();
                         self.try_report_jump();
-                    self.retry_log_open();
                         self.retry_log_open();
                         continue;
                     }
@@ -1640,6 +1639,7 @@ impl App {
                     self.save_session();
                     self.open_next_queued();
                     self.try_report_jump();
+                    self.retry_log_open();
                     self.apply_pending_focus();
                 }
                 Msg::OpenFailed { doc_id, path, error } => {
