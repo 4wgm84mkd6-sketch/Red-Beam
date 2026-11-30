@@ -284,11 +284,19 @@ impl Drop for Pool {
             }
             self.shared.cv.notify_all();
         }
-        // Don't wait: a worker can be inside a long PDFium or OCR call that
-        // can't be interrupted. It stops by itself after that call (it
-        // checks `quit`), and on exit the process ends it. Waiting here kept
-        // closed windows alive, which blocked updates.
-        self.threads.clear();
+        // Wait a little for the workers to stop (they check `quit` between
+        // steps), so the process doesn't exit under a PDFium call. Not
+        // forever: one can be inside a long call that can't be interrupted,
+        // and waiting on it kept closed windows alive, blocking updates.
+        let deadline = Instant::now() + Duration::from_millis(2000);
+        while Instant::now() < deadline && self.threads.iter().any(|t| !t.is_finished()) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        for t in self.threads.drain(..) {
+            if t.is_finished() {
+                let _ = t.join();
+            }
+        }
     }
 }
 

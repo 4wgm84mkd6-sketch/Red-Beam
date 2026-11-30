@@ -1002,10 +1002,24 @@ impl App {
                 self.select_log_cell(row, col, false);
             }
             "38b-log-arrows" => {
-                // Up: the sheet above (S-201) in the same issue; then right:
-                // the next issue, where S-201 isn't (the version in force shows).
+                // Up from M-301: the sheet above it in the log (A-102, as
+                // Structural comes before Architectural in the NCS order),
+                // removed by the CD set. Right: Delta 1, which re-adds A-102.
+                // Up twice: A-101 (in Delta 1), then S-201, which Delta 1
+                // doesn't include, so its version in force (the CD set's)
+                // shows on its own.
                 self.sheet_log_nav(-1, 0);
                 self.sheet_log_nav(0, 1);
+                let a102 = (self.doc.as_ref().map(|d| d.name.clone()), self.status.clone());
+                self.sheet_log_nav(-1, 0);
+                let a101 = (self.doc.as_ref().map(|d| d.name.clone()), self.status.clone());
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("A-102 in Delta 1: {a102:?}; A-101 in Delta 1: {a101:?}"));
+                    if a102.1.as_deref().is_some_and(|s| s.contains("removed")) {
+                        sm.note("ERROR: A-102 is back in Delta 1, not removed");
+                    }
+                }
+                self.sheet_log_nav(-1, 0);
             }
             "39-issue-folder" => {
                 // A new issue arrives as a subfolder named by the convention.

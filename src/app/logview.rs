@@ -274,7 +274,12 @@ impl App {
         let number = r.number.clone();
         // Not in this issue: the version in force then (the newest before it).
         let shown_col = (0..=col).rev().find(|&k| !matches!(r.cells[k], Cell::Absent | Cell::Removed));
-        let removed = matches!(r.cells[col], Cell::Removed) || (col > 0 && (0..col).rev().find(|&k| !matches!(r.cells[k], Cell::Absent)).is_some_and(|k| matches!(r.cells[k], Cell::Removed)));
+        // Removed here, or absent here after being removed earlier.
+        let removed = match r.cells[col] {
+            Cell::Removed => true,
+            Cell::Absent => (0..col).rev().find(|&k| !matches!(r.cells[k], Cell::Absent)).is_some_and(|k| matches!(r.cells[k], Cell::Removed)),
+            _ => false,
+        };
         let issue_ids = log.issues.clone();
         drop(log);
         let in_this = shown_col == Some(col);
