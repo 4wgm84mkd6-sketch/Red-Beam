@@ -1582,6 +1582,8 @@ impl App {
                         self.update_jobs(true);
                         self.invalidate();
                         self.try_report_jump();
+                    self.retry_log_open();
+                        self.retry_log_open();
                         continue;
                     }
                     if self.opening.as_ref().map(|o| o.0) != Some(doc_id) {

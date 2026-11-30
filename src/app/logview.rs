@@ -36,6 +36,9 @@ pub struct LogView {
     pub split: bool,
     /// Dragging the divider: (mouse x, log width) at the start.
     drag: Option<(f32, f32)>,
+    /// A cell to show once the file being opened has finished opening
+    /// (arrows pressed faster than files open): (row, col, keep view).
+    pending: Option<(usize, usize, bool)>,
     /// The log, rebuilt when the project changes: (project generation, log).
     cache: RefCell<Option<(u64, SheetLog)>>,
 }
@@ -268,6 +271,20 @@ impl App {
         }
         self.set_log_split(true);
         self.ensure_log_sel_visible();
+        // A file is still opening: show this cell when it's done (the
+        // newest request wins, so fast arrowing doesn't queue up).
+        if self.busy_opening() {
+            if let Some(v) = self.sheet_log.as_mut() {
+                v.pending = Some((row, col, keep_view));
+            }
+            // An earlier arrow press's jump is out of date now.
+            self.report_jump = None;
+            self.invalidate();
+            return;
+        }
+        if let Some(v) = self.sheet_log.as_mut() {
+            v.pending = None;
+        }
         let Some(p) = &self.project else { return };
         let Some(log) = self.log_data() else { return };
         let (Some(r), Some(&issue)) = (log.rows.get(row), log.issues.get(col)) else { return };
@@ -356,6 +373,16 @@ impl App {
             }
         }
         self.invalidate();
+    }
+
+    /// After a file opened: show the cell asked for meanwhile, if any.
+    pub(super) fn retry_log_open(&mut self) {
+        if self.busy_opening() {
+            return;
+        }
+        if let Some((r, c, k)) = self.sheet_log.as_mut().and_then(|v| v.pending.take()) {
+            self.select_log_cell(r, c, k);
+        }
     }
 
     /// Arrow keys while the log is open: move the selected cell (and the

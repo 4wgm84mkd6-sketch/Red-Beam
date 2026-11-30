@@ -80,7 +80,7 @@ impl App {
         self.find = t.find;
     }
 
-    fn busy_opening(&self) -> bool {
+    pub(super) fn busy_opening(&self) -> bool {
         self.opening.is_some() || self.cmp.as_ref().is_some_and(|c| c.opening.is_some())
     }
 
@@ -116,6 +116,7 @@ impl App {
         self.invalidate();
         // Waiting for this file: a report jump, sheet history, a search result.
         self.try_report_jump();
+        self.retry_log_open();
         self.apply_pending_focus();
     }
 
