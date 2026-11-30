@@ -630,7 +630,6 @@ impl App {
                 self.cancel_reports();
                 self.history = None;
                 self.sheet_log = None;
-                self.parked_log = None;
                 self.project = None;
                 self.settings.last_project = None;
                 self.settings.save();

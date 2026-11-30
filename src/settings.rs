@@ -145,6 +145,8 @@ pub struct Settings {
     pub install_asked: bool,
     /// The project open last (offered again in the Project tab).
     pub last_project: Option<PathBuf>,
+    /// Width of the Sheet Log beside the drawing (DIPs).
+    pub log_w: f32,
 }
 
 impl Default for Settings {
@@ -176,6 +178,7 @@ impl Default for Settings {
             crash_seen: 0,
             install_asked: false,
             last_project: None,
+            log_w: 620.0,
         }
     }
 }

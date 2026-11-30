@@ -66,17 +66,23 @@ impl App {
 
     /// Width the panel takes from the left of the canvas (0 when closed).
     pub(super) fn left_inset(&self) -> f32 {
+        // The side panel, plus the Sheet Log when it sits beside the drawing.
+        self.panel_w() + self.log_split_w()
+    }
+
+    /// Width of the side panel itself (0 when closed).
+    pub(super) fn panel_w(&self) -> f32 {
         if self.settings.panel_open { (PANEL_W * self.s()).round() } else { 0.0 }
     }
 
     pub(super) fn over_panel(&self, x: f32, y: f32) -> bool {
         let (_, ch) = self.canvas();
-        self.settings.panel_open && x < self.left_inset() && y < ch
+        self.settings.panel_open && x < self.panel_w() && y < ch
     }
 
     fn tab_rects(&self) -> [(PanelTab, RectF, &'static str); 6] {
         let s = self.s();
-        let w = self.left_inset();
+        let w = self.panel_w();
         let tw = (w - 16.0 * s) / 6.0;
         let r = |i: f32| RectF::new(8.0 * s + tw * i, 6.0 * s, 8.0 * s + tw * (i + 1.0) - 2.0 * s, TAB_H * s);
         [
@@ -91,7 +97,7 @@ impl App {
 
     fn content_rect(&self) -> RectF {
         let (_, ch) = self.canvas();
-        RectF::new(0.0, (TAB_H + 8.0) * self.s(), self.left_inset(), ch)
+        RectF::new(0.0, (TAB_H + 8.0) * self.s(), self.panel_w(), ch)
     }
 
     fn tab_index(tab: PanelTab) -> usize {
@@ -526,7 +532,7 @@ impl App {
         }
         let s = self.s();
         let (_, ch) = self.canvas();
-        let w = self.left_inset();
+        let w = self.panel_w();
         let ctx = &self.gfx.ctx;
         self.fill(&RectF::new(0.0, 0.0, w, ch), PANEL_BG, 1.0);
         self.fill(&RectF::new(w - 1.0, 0.0, w, ch), 0x000000, 0.7);

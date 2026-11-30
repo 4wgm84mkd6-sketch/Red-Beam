@@ -326,7 +326,14 @@ The report is saved in the project file, so it is there next time without compar
   * **✖ removed** by a full set
   * **·** not in that issue
 
-**Changed sheets only** hides sheets no issue has touched. The mouse wheel scrolls sheets, Shift+wheel scrolls issues. Click a cell to open that version of the sheet with the version before it overlaid (red/blue). **Ctrl+L** brings the log back where you left it, and **Ctrl+H** steps through that sheet's other versions. **Export to Excel…** writes the same grid, colour-coded, with frozen headers.
+**Changed** hides sheets no issue has touched. The mouse wheel scrolls sheets, Shift+wheel scrolls issues. **Excel…** writes the same grid, colour-coded, with frozen headers.
+
+**Click a cell** and that version of the sheet opens **beside the log**, with the version before it overlaid (red/blue). The log stays open, with the selected cell framed. The drawing works as usual (zoom, pan, Tab for overlay / old / new / side by side, takeoffs and markups).
+* **↑ / ↓** move to the sheet above or below in the same issue; the drawing follows and fits the sheet.
+* **← / →** move to the same sheet in the previous or next issue, keeping your zoom and position.
+* In an issue that doesn't include the sheet, the version in force at that time shows on its own, with a note saying so.
+* Drag the divider between log and drawing to resize; the width is remembered.
+* **Sheet ◨** hides or shows the drawing beside the log. **Esc** hides the drawing first, then closes the log.
 
 **Issue folders.** Keep each issue in its own subfolder of the project folder. When the project opens, Red-Beam lists subfolders that aren't issues yet ("2 new issue folders — Add all"). The folder name fills in the issue by this convention:
 

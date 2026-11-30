@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 40] = [
+const STEPS: [&str; 41] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -57,6 +57,7 @@ const STEPS: [&str; 40] = [
     "36-assign-sheet",
     "37-sheet-log",
     "38-log-cell",
+    "38b-log-arrows",
     "39-issue-folder",
     "40-sheet-edit",
 ];
@@ -264,14 +265,22 @@ impl App {
                 }
             }
         }
-        if step == "38-log-cell" {
+        if step == "38-log-cell" || step == "38b-log-arrows" {
             let sheet = self.doc.as_ref().map(|d| format!("{} sheet {}", d.name, d.current + 1)).unwrap_or_default();
             let cmp = self.cmp.as_ref().and_then(|c| c.doc.as_ref()).map(|d| d.name.clone());
-            let back = self.parked_log.is_some();
+            let (split, sel) = self.sheet_log.as_ref().map(|v| (v.split, v.sel)).unwrap_or((false, None));
+            let left = self.left_inset();
+            let status = self.status.clone().unwrap_or_default();
             if let Some(sm) = self.smoke.as_mut() {
-                sm.note(format!("log cell opened: {sheet} over {cmp:?}, log kept for Ctrl+L: {back}"));
-                if !sheet.contains("sample-cd") || cmp.as_deref() != Some("sample-set-rev1.pdf") || !back {
-                    sm.note("ERROR: the log cell did not open M-301 over its DD version");
+                sm.note(format!("{step}: {sheet} over {cmp:?}; log beside it: {split}, selected {sel:?}, drawing starts at x={left:.0}; status: {status}"));
+                let ok = if step == "38-log-cell" {
+                    sheet.contains("sample-cd") && sheet.ends_with("sheet 4") && cmp.as_deref() == Some("sample-set-rev1.pdf") && split
+                } else {
+                    // S-201 isn't in Delta 1: its CD version shows on its own.
+                    sheet.contains("sample-cd") && sheet.ends_with("sheet 3") && cmp.is_none() && split && status.contains("isn't in")
+                };
+                if !ok {
+                    sm.note(format!("ERROR: {step} did not show the expected sheet beside the log"));
                 }
             }
         }
@@ -987,14 +996,20 @@ impl App {
                 }
             }
             "38-log-cell" => {
-                // Click M-301 in the 100% CD column: it opens over the DD version.
+                // Click M-301 in the 100% CD column: it opens beside the log,
+                // over the DD version.
                 let Some((row, col)) = self.project.as_ref().map(|p| crate::sheetlog::build(&p.data)).and_then(|log| Some((log.rows.iter().position(|r| r.number == "M-301")?, 2))) else { return };
-                self.open_log_cell(row, col);
+                self.select_log_cell(row, col, false);
+            }
+            "38b-log-arrows" => {
+                // Up: the sheet above (S-201) in the same issue; then right:
+                // the next issue, where S-201 isn't (the version in force shows).
+                self.sheet_log_nav(-1, 0);
+                self.sheet_log_nav(0, 1);
             }
             "39-issue-folder" => {
                 // A new issue arrives as a subfolder named by the convention.
                 self.sheet_log = None;
-                self.parked_log = None;
                 let Some((pdf, folder)) = self.smoke.as_ref().map(|s| s.pdf.clone()).zip(self.project.as_ref().map(|p| p.folder())) else { return };
                 let dst = folder.join("Issue #006 - CD - 100 - 261101 (Delta - 02)");
                 let _ = std::fs::create_dir_all(&dst);

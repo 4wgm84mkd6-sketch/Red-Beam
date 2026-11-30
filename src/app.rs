@@ -426,10 +426,8 @@ pub struct App {
     /// The sheet-table row selected (issue, page index) and its edit.
     sheet_sel: Option<(u64, usize)>,
     sheet_edit: Option<sheettable::SheetEdit>,
-    /// The Sheet Log screen (Ctrl+L), and one put aside while a sheet
-    /// opened from it is on screen.
+    /// The Sheet Log screen (Ctrl+L).
     sheet_log: Option<logview::LogView>,
-    parked_log: Option<logview::LogView>,
     /// Bumped whenever a takeoff is saved (cost of change is recomputed).
     takeoff_gen: u64,
     /// A comment to select once its file has opened (project search).
@@ -865,7 +863,6 @@ impl App {
             sheet_sel: None,
             sheet_edit: None,
             sheet_log: None,
-            parked_log: None,
             takeoff_gen: 0,
             pending_focus: None,
             pending_sheet_save: None,
@@ -2458,6 +2455,20 @@ impl App {
         let (cw, ch) = self.canvas();
         let k = VIRTUAL_KEY(vk);
         let ch_ = |c: u8| vk == c as u16;
+        if self.sheet_log.is_some() && !ctrl {
+            let nav = match k {
+                VK_UP => Some((-1, 0)),
+                VK_DOWN => Some((1, 0)),
+                VK_LEFT => Some((0, -1)),
+                VK_RIGHT => Some((0, 1)),
+                _ => None,
+            };
+            if let Some((dr, dc)) = nav {
+                if self.sheet_log_nav(dr, dc) {
+                    return true;
+                }
+            }
+        }
         if self.sheet_table_key(k) {
             return true;
         }
@@ -2557,8 +2568,8 @@ impl App {
             self.goto_buf.clear();
             self.invalidate();
         } else if k == VK_ESCAPE && self.sheet_log.is_some() {
-            self.sheet_log = None;
-            self.invalidate();
+            // First the drawing beside the log, then the log itself.
+            self.sheet_log_escape();
         } else if k == VK_ESCAPE {
             self.goto_buf.clear();
             self.show_help = false;
@@ -2912,6 +2923,9 @@ impl App {
                     if self.history_drag(x as f32) {
                         return Some(0);
                     }
+                    if self.log_divider_drag(x as f32) {
+                        return Some(0);
+                    }
                     if self.sheet_log.is_some() {
                         self.invalidate(); // hover highlight in the log
                     }
@@ -2944,6 +2958,9 @@ impl App {
                     Some(0)
                 }
                 WM_LBUTTONUP | WM_MBUTTONUP => {
+                    if msg == WM_LBUTTONUP && self.log_divider_end() {
+                        return Some(0);
+                    }
                     if msg == WM_LBUTTONUP && self.history_up(lo(lp) as f32, hi(lp) as f32) {
                         let _ = ReleaseCapture();
                         return Some(0);
