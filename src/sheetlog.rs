@@ -137,7 +137,8 @@ pub fn build(p: &Project) -> SheetLog {
 
 /// Usual order of disciplines in a set; anything else after, alphabetically.
 fn discipline_order(d: Option<char>) -> (usize, char) {
-    const ORDER: &str = "GTCLAIDSFPMEQ";
+    // US National CAD Standard order.
+    const ORDER: &str = "GHVBCLSAIQFPDMEWTRXZO";
     match d {
         Some(c) => (ORDER.find(c).unwrap_or(ORDER.len()), c),
         None => (ORDER.len() + 1, ' '),
@@ -211,7 +212,7 @@ mod tests {
     use std::path::Path;
 
     fn sh(file: &str, page: u32, n: &str) -> SheetRef {
-        SheetRef { file: file.into(), page, number: Some(n.into()), title: Some(format!("Title {n}")), manual: false, skip: false }
+        SheetRef { file: file.into(), page, number: Some(n.into()), title: Some(format!("Title {n}")), manual: false, skip: false, from: crate::project::NumSource::Unknown }
     }
 
     #[test]

@@ -30,6 +30,7 @@ mod panel;
 mod comments;
 mod costs;
 mod history;
+mod sheettable;
 mod logview;
 mod projects;
 mod report;
@@ -141,7 +142,7 @@ Tab\tCompare: overlay \u{2192} old \u{2192} new\n\
 Ctrl+H\tSheet history: every version of this sheet (project)\n\
 Ctrl+L\tSheet Log: every sheet \u{00D7} every issue (project)\n\
 Ctrl+Shift+\u{2190} / \u{2192}\tSheet history: older / newer version\n\
-F2\tPerformance readout\n\
+F2\tProject: edit the selected sheet's number and name\nCtrl+Shift+P\tPerformance readout\n\
 F4\tSwitch PDF engine (PDFium / Windows)\n\
 F1  or  ?\tToggle this help";
 
@@ -422,6 +423,9 @@ pub struct App {
     report_ch: report::ReportChannel,
     report_jump: Option<report::ReportJump>,
     history: Option<history::SheetHistory>,
+    /// The sheet-table row selected (issue, page index) and its edit.
+    sheet_sel: Option<(u64, usize)>,
+    sheet_edit: Option<sheettable::SheetEdit>,
     /// The Sheet Log screen (Ctrl+L), and one put aside while a sheet
     /// opened from it is on screen.
     sheet_log: Option<logview::LogView>,
@@ -858,6 +862,8 @@ impl App {
             report_ch: report::ReportChannel::new(),
             report_jump: None,
             history: None,
+            sheet_sel: None,
+            sheet_edit: None,
             sheet_log: None,
             parked_log: None,
             takeoff_gen: 0,
@@ -2399,6 +2405,7 @@ impl App {
                     (None, _, _) => self.paint_empty(),
                 }
                 self.paint_changes();
+                self.paint_sheet_marks();
                 self.paint_find_hits();
                 self.paint_links();
                 self.paint_takeoff();
@@ -2451,6 +2458,9 @@ impl App {
         let (cw, ch) = self.canvas();
         let k = VIRTUAL_KEY(vk);
         let ch_ = |c: u8| vk == c as u16;
+        if self.sheet_table_key(k) {
+            return true;
+        }
         if self.tools_key(k, ctrl) {
             return true;
         }
@@ -2498,6 +2508,10 @@ impl App {
             self.pan_by(0.0, (ch / 8.0).round());
         } else if k == VK_DOWN {
             self.pan_by(0.0, -(ch / 8.0).round());
+        } else if ctrl && ch_(b'P') && unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0 {
+            // Performance readout (F2 now edits sheet names).
+            self.show_perf = !self.show_perf;
+            self.invalidate();
         } else if ctrl && ch_(b'P') {
             if self.doc.is_some() {
                 self.pending_print = true;
@@ -2533,9 +2547,6 @@ impl App {
         } else if k == VK_F3 {
             let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
             self.go_to_hit(if shift { -1 } else { 1 });
-        } else if k == VK_F2 {
-            self.show_perf = !self.show_perf;
-            self.invalidate();
         } else if k == VK_F1 {
             self.show_help = !self.show_help;
             self.invalidate();
@@ -2599,6 +2610,9 @@ impl App {
     }
 
     fn on_char(&mut self, c: u32) {
+        if char::from_u32(c).is_some_and(|ch| self.sheet_table_char(ch)) {
+            return;
+        }
         if char::from_u32(c).is_some_and(|ch| self.tools_char(ch)) {
             return;
         }
@@ -2836,6 +2850,12 @@ impl App {
                     } else if self.over_panel(fx, fy) {
                         if left {
                             self.panel_click(fx, fy);
+                        }
+                    } else if left && self.sheet_sel.is_some() && !self.in_bar(fy) {
+                        // A click on the drawing ends the sheet highlight.
+                        self.sheet_click_elsewhere();
+                        if self.over_sheet_log(fx, fy) {
+                            self.sheet_log_click(fx, fy);
                         }
                     } else if self.over_sheet_log(fx, fy) {
                         // The Sheet Log covers the drawing: clicks are for it.

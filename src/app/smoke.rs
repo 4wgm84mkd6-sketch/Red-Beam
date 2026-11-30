@@ -18,7 +18,7 @@ use crate::takeoff::{Kind, Scale};
 
 pub const TIMER_SMOKE: usize = 3;
 
-const STEPS: [&str; 38] = [
+const STEPS: [&str; 40] = [
     "01-open",
     "02-pages-list",
     "03-thumbs-discipline",
@@ -57,6 +57,8 @@ const STEPS: [&str; 38] = [
     "36-assign-sheet",
     "37-sheet-log",
     "38-log-cell",
+    "39-issue-folder",
+    "40-sheet-edit",
 ];
 
 pub struct Smoke {
@@ -270,6 +272,22 @@ impl App {
                 sm.note(format!("log cell opened: {sheet} over {cmp:?}, log kept for Ctrl+L: {back}"));
                 if !sheet.contains("sample-cd") || cmp.as_deref() != Some("sample-set-rev1.pdf") || !back {
                     sm.note("ERROR: the log cell did not open M-301 over its DD version");
+                }
+            }
+        }
+        if step == "40-sheet-edit" {
+            let titles: Vec<String> = self
+                .project
+                .as_ref()
+                .map(|p| p.data.issues.iter().filter_map(|i| i.sheets.iter().find(|s| s.number.as_deref() == Some("A-101")).map(|s| format!("{}: {}", i.name, s.title.clone().unwrap_or_default()))).collect())
+                .unwrap_or_default();
+            let marks = self.sheet_sel.is_some() && self.doc.as_ref().is_some_and(|d| d.name == "sample-cd.pdf" && d.current == 1);
+            if let Some(sm) = self.smoke.as_mut() {
+                sm.note(format!("A-101 titles by issue: {titles:?}; selected and shown: {marks}"));
+                let later_ok = titles.iter().filter(|t| t.starts_with("100% CD") || t.starts_with("Delta 1") || t.starts_with("Issue #006")).all(|t| t.ends_with("Level 1 Floor Plan"));
+                let earlier_ok = titles.iter().any(|t| t.starts_with("DD Set") && !t.ends_with("Level 1 Floor Plan"));
+                if !later_ok || !earlier_ok || !marks {
+                    sm.note("ERROR: the renamed sheet name should carry to later versions only");
                 }
             }
         }
@@ -972,6 +990,53 @@ impl App {
                 // Click M-301 in the 100% CD column: it opens over the DD version.
                 let Some((row, col)) = self.project.as_ref().map(|p| crate::sheetlog::build(&p.data)).and_then(|log| Some((log.rows.iter().position(|r| r.number == "M-301")?, 2))) else { return };
                 self.open_log_cell(row, col);
+            }
+            "39-issue-folder" => {
+                // A new issue arrives as a subfolder named by the convention.
+                self.sheet_log = None;
+                self.parked_log = None;
+                let Some((pdf, folder)) = self.smoke.as_ref().map(|s| s.pdf.clone()).zip(self.project.as_ref().map(|p| p.folder())) else { return };
+                let dst = folder.join("Issue #006 - CD - 100 - 261101 (Delta - 02)");
+                let _ = std::fs::create_dir_all(&dst);
+                for f in ["A-101 First Floor Plan.pdf", "A-102.pdf"] {
+                    let _ = std::fs::copy(pdf.with_file_name("sample-delta").join(f), dst.join(f));
+                }
+                self.scan_issue_folders();
+                let found: Vec<String> = self.project.as_ref().map(|p| p.found.iter().map(|f| format!("{} -> {:?}", f.name, f.parsed)).collect()).unwrap_or_default();
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("new issue folders: {found:?}"));
+                    if found.len() != 1 {
+                        sm.note("ERROR: expected exactly one new issue folder (Delta 1's folder is already an issue)");
+                    }
+                }
+                self.add_found(0);
+                let added = self.project.as_ref().and_then(|p| p.data.issues.iter().find(|i| i.seq == Some(6))).map(|i| (i.kind, i.number, i.percent, i.date.clone(), i.phase, i.folder.clone()));
+                if let Some(sm) = self.smoke.as_mut() {
+                    sm.note(format!("added from the folder: {added:?}"));
+                    if !added.as_ref().is_some_and(|a| a.0 == crate::project::IssueKind::Delta && a.1 == Some(2) && a.2 == Some(100) && a.3 == "2026-11-01" && a.4 == crate::project::Phase::CD) {
+                        sm.note("ERROR: the issue folder's name was not read as Issue #6, CD 100%, Delta 2, 2026-11-01");
+                    }
+                }
+            }
+            "40-sheet-edit" => {
+                // Select A-101 in the CD set: its page opens with the number
+                // highlighted. Rename it there; later versions follow.
+                let Some((cd, k)) = self.project.as_ref().and_then(|p| {
+                    let iss = p.data.issues.iter().find(|i| i.name == "100% CD")?;
+                    Some((iss.id, iss.sheets.iter().position(|s| s.number.as_deref() == Some("A-101"))?))
+                }) else { return };
+                self.settings.panel_open = true;
+                self.settings.panel_tab = PanelTab::Project;
+                if let Some(p) = self.project.as_mut() {
+                    p.expanded = Some(cd);
+                    p.sheet_list = Some(cd);
+                }
+                self.select_sheet(cd, k);
+                self.start_sheet_edit(1);
+                if let Some(e) = self.sheet_edit.as_mut() {
+                    e.cells[1] = "Level 1 Floor Plan".into();
+                }
+                self.commit_sheet_edit();
             }
             "29-report-jump" => {
                 // Click the first changed sheet of the CD set's report.

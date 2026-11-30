@@ -328,6 +328,18 @@ The report is saved in the project file, so it is there next time without compar
 
 **Changed sheets only** hides sheets no issue has touched. The mouse wheel scrolls sheets, Shift+wheel scrolls issues. Click a cell to open that version of the sheet with the version before it overlaid (red/blue). **Ctrl+L** brings the log back where you left it, and **Ctrl+H** steps through that sheet's other versions. **Export to Excel…** writes the same grid, colour-coded, with frozen headers.
 
+**Issue folders.** Keep each issue in its own subfolder of the project folder. When the project opens, Red-Beam lists subfolders that aren't issues yet ("2 new issue folders — Add all"). The folder name fills in the issue by this convention:
+
+`Issue #003 - DD - 050 - 230315 (Delta - 04)`
+
+That is: issue number, design level (CN conceptual, SD, DD, CD, Permit, Bid), percent complete, date as YYMMDD, then `(Delta - nn)` or `(Addendum - nn)` if it is one. Windows doesn't allow `|` in folder names, so separate the parts with `-`, `_` or `,`. Every PDF in the folder (and its subfolders) belongs to the issue, combined or one sheet per file. A folder whose name has no date is added by asking for type, name and date.
+
+**Sheet table (first-pass review).** **Sheets…** on an issue shows its pages in the order the PDFs came in, as a table with **Sheet #** and **Sheet name** in separate cells.
+* Click a row: the page opens, and the number (red frame) and the name (blue) are highlighted where Red-Beam found them on the sheet. A line at the top says where the number came from (bookmarks, file name, title block or typed). It also warns when the number isn't printed on the sheet at all. The highlight goes away when you click anything else.
+* **F2**, **Enter** or a second click edits the row. **Tab** moves between the number and the name, **Enter** saves, **Esc** cancels, and **↑ / ↓** move to the next page.
+* **⋯** on a row: open, go back to the number read from the PDF, or leave the page out.
+* A name you type carries to every later version of that sheet until you change it again. Earlier versions keep theirs.
+
 **Assigning sheet numbers.** Every page has to land on the right sheet number for the register, reports and history to be right. Red-Beam looks for the number in three places, in order:
 
 1. the bookmarks or page labels
@@ -450,6 +462,7 @@ cargo build --release --target x86_64-pc-windows-gnu
 | `src/app/comments.rs` | Comment tracking: due dates, RFI / ASI links, may-be-addressed, counts and search across every issue |
 | `src/sheetlog.rs` | Sheet Log: every sheet × every issue, cell states, Excel export (unit-tested) |
 | `src/app/logview.rs` | Sheet Log screen (Ctrl+L): grid, scrolling, click a cell to open that version over the previous |
+| `src/app/sheettable.rs` | Sheet table: number / name cells, F2 editing, highlight of where they sit on the sheet |
 | `src/app/history.rs` | Sheet history: timeline strip of a sheet's versions across issues, scrubbing with overlay compare |
 | `src/app/report.rs` | Issue report: background compare of matched sheets, thumbnails, report PDF, click-through to compare |
 | `src/app/projects.rs` | Project tab: new/open project, add issue, background sheet reading, register view |

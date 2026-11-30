@@ -85,6 +85,33 @@ impl IssueKind {
     }
 }
 
+/// Where a sheet's number was found on the first pass.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum NumSource {
+    #[default]
+    Unknown,
+    /// The PDF's bookmarks or page labels.
+    Bookmark,
+    /// The file name of a one-sheet PDF.
+    FileName,
+    /// Printed in the title block.
+    TitleBlock,
+    /// Typed by the user.
+    Typed,
+}
+
+impl NumSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            NumSource::Unknown => "",
+            NumSource::Bookmark => "from the bookmarks",
+            NumSource::FileName => "from the file name",
+            NumSource::TitleBlock => "from the title block",
+            NumSource::Typed => "typed",
+        }
+    }
+}
+
 /// One sheet of an issue: where it is and what it's called.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SheetRef {
@@ -102,6 +129,9 @@ pub struct SheetRef {
     /// Not a drawing sheet (cover letter, transmittal): left out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip: bool,
+    /// Where the number came from.
+    #[serde(default)]
+    pub from: NumSource,
 }
 
 impl SheetRef {
@@ -146,6 +176,15 @@ pub struct Issue {
     /// Delta / addendum number.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u32>,
+    /// Issue number in the project's sequence ("Issue #003").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u32>,
+    /// Percent complete of the drawings (0-100).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub percent: Option<u32>,
+    /// The project subfolder this issue was read from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
 }
 
 impl Issue {
@@ -165,7 +204,10 @@ impl Issue {
         match (self.kind, self.number) {
             (IssueKind::Delta, Some(n)) => format!("\u{0394}{n}"),
             (IssueKind::Addendum, Some(n)) => format!("Add. {n}"),
-            (IssueKind::Set, _) => self.phase.short().to_string(),
+            (IssueKind::Set, _) => match self.percent {
+                Some(p) => format!("{} {p}%", self.phase.short()),
+                None => self.phase.short().to_string(),
+            },
             (k, None) => k.name().to_string(),
         }
     }
@@ -331,6 +373,10 @@ pub struct Project {
     /// older projects are read again when opened.
     #[serde(default)]
     pub reader: u32,
+    /// Sheet titles set by hand: they carry to every later version of the
+    /// sheet until changed again. (sheet key, title, from date)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub renames: Vec<(String, String, String)>,
 }
 
 /// Bump when sheet numbers are read better, so projects re-read.
@@ -359,7 +405,7 @@ impl Project {
     pub const EXT: &'static str = "redbeam-project.json";
 
     pub fn new(name: &str) -> Project {
-        Project { name: name.to_string(), issues: Vec::new(), next_id: 0, reader: READER }
+        Project { name: name.to_string(), issues: Vec::new(), next_id: 0, reader: READER, renames: Vec::new() }
     }
 
     pub fn load(path: &Path) -> Result<Project, String> {
@@ -378,7 +424,20 @@ impl Project {
     pub fn add_issue(&mut self, folder: &Path, name: &str, date: &str, phase: Phase, files: Vec<PathBuf>) -> u64 {
         self.next_id += 1;
         let files = files.into_iter().map(|f| f.strip_prefix(folder).map(Path::to_path_buf).unwrap_or(f)).collect();
-        self.issues.push(Issue { id: self.next_id, name: name.to_string(), date: date.to_string(), phase, files, sheets: Vec::new(), report: None, kind: IssueKind::Set, number: None });
+        self.issues.push(Issue {
+            id: self.next_id,
+            name: name.to_string(),
+            date: date.to_string(),
+            phase,
+            files,
+            sheets: Vec::new(),
+            report: None,
+            kind: IssueKind::Set,
+            number: None,
+            seq: None,
+            percent: None,
+            folder: None,
+        });
         self.sort();
         self.next_id
     }
@@ -392,6 +451,33 @@ impl Project {
             i.number = number;
         }
         id
+    }
+
+    /// Remember a title typed for sheet `number` in an issue dated `date`,
+    /// and give it to that sheet's later versions (unless set by hand there).
+    pub fn rename(&mut self, number: &str, title: &str, date: &str) {
+        let key = normalize(number);
+        self.renames.retain(|(k, _, d)| !(k == &key && d == date));
+        self.renames.push((key, title.to_string(), date.to_string()));
+        self.apply_renames();
+    }
+
+    /// Give every sheet the newest title typed for it on or before its
+    /// issue's date (pages numbered or titled by hand keep theirs).
+    pub fn apply_renames(&mut self) {
+        if self.renames.is_empty() {
+            return;
+        }
+        let renames = self.renames.clone();
+        for iss in &mut self.issues {
+            for s in iss.sheets.iter_mut().filter(|s| !s.manual) {
+                let Some(key) = s.number.as_deref().map(normalize) else { continue };
+                let best = renames.iter().filter(|(k, _, d)| *k == key && d.as_str() <= iss.date.as_str()).max_by(|a, b| a.2.cmp(&b.2));
+                if let Some((_, t, _)) = best {
+                    s.title = Some(t.clone());
+                }
+            }
+        }
     }
 
     /// The next delta / addendum number.
@@ -521,6 +607,85 @@ pub fn guess_phase(name: &str) -> Phase {
     }
 }
 
+/// What an issue folder's name says, by the project's convention:
+/// `Issue #003 - DD - 050 - 230315 (Delta - 04)` (issue number, design
+/// level, percent complete, date YYMMDD, delta). Windows doesn't allow
+/// "|" in names, so any of | - _ , separate the parts; missing parts stay
+/// empty.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FolderIssue {
+    pub seq: Option<u32>,
+    pub phase: Option<Phase>,
+    pub percent: Option<u32>,
+    /// "YYYY-MM-DD".
+    pub date: Option<String>,
+    pub kind: IssueKind,
+    pub number: Option<u32>,
+}
+
+pub fn parse_issue_folder(name: &str) -> FolderIssue {
+    let mut f = FolderIssue::default();
+    let up = name.to_uppercase();
+    // Words and numbers, whatever separates them.
+    let toks: Vec<&str> = up.split(|c: char| !c.is_ascii_alphanumeric() && c != '%').filter(|t| !t.is_empty()).collect();
+    let num = |t: &str| t.trim_end_matches('%').parse::<u32>().ok();
+    let mut i = 0;
+    while i < toks.len() {
+        let t = toks[i];
+        let next = toks.get(i + 1).copied();
+        match t {
+            "ISSUE" | "ISS" => {
+                if let Some(n) = next.and_then(num) {
+                    f.seq = Some(n);
+                    i += 1;
+                }
+            }
+            "DELTA" | "DLT" | "REV" => {
+                f.kind = IssueKind::Delta;
+                if let Some(n) = next.and_then(num) {
+                    f.number = Some(n);
+                    i += 1;
+                }
+            }
+            "ADDENDUM" | "ADD" | "ADDM" => {
+                f.kind = IssueKind::Addendum;
+                if let Some(n) = next.and_then(num) {
+                    f.number = Some(n);
+                    i += 1;
+                }
+            }
+            _ => {
+                let phase = match t {
+                    "CN" | "CON" | "CONCEPT" | "CONCEPTUAL" | "PD" => Some(Phase::Concept),
+                    "SD" => Some(Phase::SD),
+                    "DD" => Some(Phase::DD),
+                    "CD" => Some(Phase::CD),
+                    "PERMIT" | "PMT" => Some(Phase::Permit),
+                    "BID" => Some(Phase::Bid),
+                    _ => None,
+                };
+                if let Some(ph) = phase {
+                    f.phase = Some(ph);
+                    // The percent right after the level: "DD - 050".
+                    if let Some(n) = next.and_then(num).filter(|n| *n <= 100 && next.is_some_and(|t| t.len() <= 3 || t.ends_with('%'))) {
+                        f.percent = Some(n);
+                        i += 1;
+                    }
+                } else if f.date.is_none() && t.len() == 6 && t.chars().all(|c| c.is_ascii_digit()) {
+                    // YYMMDD
+                    let (y, m, d) = (&t[0..2], &t[2..4], &t[4..6]);
+                    f.date = parse_date(&format!("20{y}-{m}-{d}"));
+                } else if f.date.is_none() && t.len() == 8 && t.chars().all(|c| c.is_ascii_digit()) {
+                    // YYYYMMDD
+                    f.date = parse_date(&format!("{}-{}-{}", &t[0..4], &t[4..6], &t[6..8]));
+                }
+            }
+        }
+        i += 1;
+    }
+    f
+}
+
 /// Today's date as "YYYY-MM-DD" (UTC).
 pub fn today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -544,7 +709,7 @@ mod tests {
     use super::*;
 
     fn sheet(n: &str, t: &str) -> SheetRef {
-        SheetRef { file: "set.pdf".into(), page: 0, number: Some(n.into()), title: Some(t.into()), manual: false, skip: false }
+        SheetRef { file: "set.pdf".into(), page: 0, number: Some(n.into()), title: Some(t.into()), manual: false, skip: false, from: NumSource::Unknown }
     }
 
     #[test]
@@ -594,7 +759,7 @@ mod tests {
     fn matched_pairs_follow_the_current_set() {
         let mut p = Project::new("Job");
         let f = Path::new("C:/job");
-        let sh = |file: &str, page: u32, n: &str, t: &str| SheetRef { file: file.into(), page, number: Some(n.into()), title: Some(t.into()), manual: false, skip: false };
+        let sh = |file: &str, page: u32, n: &str, t: &str| SheetRef { file: file.into(), page, number: Some(n.into()), title: Some(t.into()), manual: false, skip: false, from: NumSource::Unknown };
         let dd = p.add_issue(f, "DD", "2026-01-01", Phase::DD, vec![]);
         let b1 = p.add_issue(f, "Bulletin 1", "2026-02-01", Phase::Bulletin, vec![]);
         let cd = p.add_issue(f, "CD", "2026-03-01", Phase::CD, vec![]);
@@ -622,7 +787,7 @@ mod tests {
         assert_eq!(p.next_number(IssueKind::Delta), 3);
         assert!(p.issue(d1).unwrap().partial() && !p.issue(bid).unwrap().partial());
         assert_eq!(p.issue(d2).unwrap().short_kind(), "\u{0394}2");
-        let sh = |page: u32, n: Option<&str>| SheetRef { file: "d1.pdf".into(), page, number: n.map(String::from), title: None, manual: false, skip: false };
+        let sh = |page: u32, n: Option<&str>| SheetRef { file: "d1.pdf".into(), page, number: n.map(String::from), title: None, manual: false, skip: false, from: NumSource::Unknown };
         // A delta read with an unnumbered cover page and a duplicate.
         let iss = p.issues.iter_mut().find(|i| i.id == d1).unwrap();
         iss.sheets = vec![sh(0, None), sh(1, Some("A-101")), sh(2, Some("A-101"))];
@@ -639,6 +804,41 @@ mod tests {
         assert_eq!(iss.sheets[2].number.as_deref(), Some("A-102"));
         // Left-out pages don't count in the register.
         assert_eq!(p.register(d1).len(), 2);
+    }
+
+    #[test]
+    fn issue_folder_names() {
+        let f = parse_issue_folder("Issue #003 - DD - 050 - 230315 (Delta - 04)");
+        assert_eq!(f, FolderIssue { seq: Some(3), phase: Some(Phase::DD), percent: Some(50), date: Some("2023-03-15".into()), kind: IssueKind::Delta, number: Some(4) });
+        let f = parse_issue_folder("Issue #001_SD_100_221110");
+        assert_eq!((f.seq, f.phase, f.percent, f.date.as_deref(), f.kind), (Some(1), Some(Phase::SD), Some(100), Some("2022-11-10"), IssueKind::Set));
+        let f = parse_issue_folder("Issue #012, CD - 100, 240117");
+        assert_eq!((f.phase, f.percent, f.kind, f.number), (Some(Phase::CD), Some(100), IssueKind::Set, None));
+        let f = parse_issue_folder("Issue #020 - CD - 100 - 240610 (Addendum - 02)");
+        assert_eq!((f.kind, f.number), (IssueKind::Addendum, Some(2)));
+        // Not the convention: nothing invented.
+        assert_eq!(parse_issue_folder("Drawings from architect"), FolderIssue::default());
+        assert_eq!(parse_issue_folder("Bid Set from architect").phase, Some(Phase::Bid));
+    }
+
+    #[test]
+    fn renames_carry_forward() {
+        let mut p = Project::new("Job");
+        let f = Path::new("C:/job");
+        let a = p.add_issue(f, "SD", "2023-01-01", Phase::SD, vec![]);
+        let b = p.add_issue(f, "DD", "2023-05-01", Phase::DD, vec![]);
+        let c = p.add_issue(f, "CD", "2023-09-01", Phase::CD, vec![]);
+        let sh = |t: &str| SheetRef { file: "x.pdf".into(), page: 0, number: Some("A-101".into()), title: Some(t.into()), manual: false, skip: false, from: NumSource::Bookmark };
+        for (id, t) in [(a, "PLAN"), (b, "PLAN"), (c, "PLAN")] {
+            p.issues.iter_mut().find(|i| i.id == id).unwrap().sheets = vec![sh(t)];
+        }
+        // Renamed in DD: DD and CD take it, SD keeps its own.
+        p.rename("A-101", "Level 1 Floor Plan", "2023-05-01");
+        let title = |p: &Project, id: u64| p.issue(id).unwrap().sheets[0].title.clone().unwrap();
+        assert_eq!((title(&p, a), title(&p, b), title(&p, c)), ("PLAN".to_string(), "Level 1 Floor Plan".to_string(), "Level 1 Floor Plan".to_string()));
+        // Renamed again in CD: from then on.
+        p.rename("A101", "Level 1 Plan - Overall", "2023-09-01");
+        assert_eq!((title(&p, b), title(&p, c)), ("Level 1 Floor Plan".to_string(), "Level 1 Plan - Overall".to_string()));
     }
 
     #[test]
